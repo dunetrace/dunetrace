@@ -157,7 +157,9 @@ The TypeScript SDK's default `HttpBatchEmitter` just resolves `false` for the
 failed batch: the client does not keep it, and nothing reads `Retry-After`, so
 those events are gone. `DurableRetryEmitter` writes the failed batch to a local
 SQLite queue instead — but only if the optional `better-sqlite3` dependency is
-installed; without it the wrapper warns and still drops the batch. It also has no
+installed (`npm install better-sqlite3`; see the [TypeScript SDK
+README](../packages/sdk-ts/README.md#durable-retry)); without it the wrapper
+warns once and still drops the batch. It also has no
 timer of its own: it retries the backlog inside `ship()`, at most once every
 30 s ± 5 s, and the client only calls `ship()` when it has events to send. An
 agent that goes quiet can leave a queued batch on disk until its next send, long
