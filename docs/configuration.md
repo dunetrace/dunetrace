@@ -176,9 +176,13 @@ dashboard's data.
 ## Python SDK (`packages/sdk-py`)
 
 Read from the environment by `Dunetrace()` unless a constructor argument supplies
-a value. An empty string does not count as supplying one: `Dunetrace(api_key="")`
-still falls back to `DUNETRACE_API_KEY` and then to the key inside `DUNETRACE_DSN`,
-and `policy_secret=""` behaves the same way against `DUNETRACE_POLICY_SECRET`.
+a value; passing `None` never counts as supplying one. For `api_key` and
+`policy_secret` an empty string also falls back: `Dunetrace(api_key="")` reads
+`DUNETRACE_API_KEY` and then the key inside `DUNETRACE_DSN`, and
+`policy_secret=""` reads `DUNETRACE_POLICY_SECRET`. The other options do not
+behave that way — `endpoint`, `api_url`, `dsn` and `policy_cache_path` keep an
+empty string as given, so `Dunetrace(endpoint="")` sends to `/v1/ingest` with no
+host instead of falling back to `DUNETRACE_ENDPOINT`.
 
 | Variable | Default | Meaning |
 |---|---|---|
