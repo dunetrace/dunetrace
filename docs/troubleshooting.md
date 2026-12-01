@@ -144,13 +144,15 @@ earlier, in middleware, and log their own line instead:
 
 Retry behaviour after a rejected batch differs by SDK, and by what the server
 said. The Python SDK queues only retryable failures — `429`, `408`, `5xx`,
-connection failures, timeouts and a full disk — and re-sends them with a jittered
+connection failures and timeouts — and re-sends them with a jittered
 exponential backoff: 5 retries after the first send, so 6 attempts in total,
 by default (`DUNETRACE_SHIP_MAX_RETRIES`), after which the batch is dropped with a
-warning.
-A `Retry-After` header raises the floor for the next attempt, but the whole delay
-is capped at 30 s (`DUNETRACE_SHIP_BACKOFF_CAP_S`), so a header asking for longer
-than that is not honoured. Permanent refusals — `400`, `401`, `403`, `413`,
+warning. A full disk is not covered: `FileBatchingEmitter` reports a failed write
+as retryable, but neither it nor the client keeps the batch, so those events are
+gone. A `Retry-After` header raises the floor for the next attempt, but the whole
+delay is capped at 30 s by default (`DUNETRACE_SHIP_BACKOFF_CAP_S`, or the
+`backoff_cap_s` argument, raises or lowers that), so a header asking for longer
+than the cap is not honoured. Permanent refusals — `400`, `401`, `403`, `413`,
 `422` — are dropped at once: the same bytes would fail the same way.
 
 The TypeScript SDK's default `HttpBatchEmitter` just resolves `false` for the
