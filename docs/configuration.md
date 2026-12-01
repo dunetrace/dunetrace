@@ -90,8 +90,8 @@ Slack/webhook/Linear, sends the weekly digest.
 | `ALERTS_SHARD_INDEX` | falls back to `SHARD_INDEX` | This alerts replica's bucket. |
 | `CLAIM_TIMEOUT_SECS` | `300` | How long a claim on a signal stays valid. Must exceed the worst-case delivery time for one batch, or a slow-but-alive worker's rows get stolen and delivered twice. |
 | `ALERT_DEDUP_WINDOW` | `3600` | Same `(agent_id, failure_type)` silenced for this many seconds after the first alert. `0` disables. |
-| `MAX_RETRIES` | `3` | Delivery attempts before giving up. |
-| `RETRY_BACKOFF` | `2.0` | Seconds before the first retry; doubled each attempt. |
+| `MAX_RETRIES` | `3` | Retries after the initial POST, so four requests in total before the alert is dropped (delays of 2 s, 4 s, 8 s). |
+| `RETRY_BACKOFF` | `2.0` | Seconds before the first retry; doubled each retry. |
 | `SLACK_WEBHOOK_URL` | empty | Set to enable Slack. Empty means no Slack delivery. |
 | `SLACK_CHANNEL` | `#agent-alerts` | Channel used when the webhook does not pin one. |
 | `SLACK_MIN_SEVERITY` | `LOW` | Lowest severity that alerts: `LOW`, `MEDIUM`, `HIGH`, `CRITICAL`. |
@@ -190,7 +190,7 @@ overrides it; constructor options always win.
 | `DUNETRACE_POLICY_CACHE_PATH` | empty (cache off) | Directory where an agent caches downloaded policies so a process that starts while the policy server is unreachable can still enforce. Nothing is written unless this is set. |
 | `DUNETRACE_POLICY_SECRET` | empty | HMAC key verifying signed policy payloads. Must equal the Customer API's `POLICY_SIGNING_SECRET`. |
 | `DUNETRACE_POLICY_EVAL_REPORTING` | off | `1` ships one rate-limited `policy.evaluated` event per evaluation, for the dashboard's policy view. Off by default to protect the event budget. |
-| `DUNETRACE_SHIP_MAX_RETRIES` | `5` | Attempts per batch before it is dropped with a warning. `0` disables retry entirely. Only retryable failures (`429`, `408`, `5xx`) are ever queued. |
+| `DUNETRACE_SHIP_MAX_RETRIES` | `5` | Retries after the first attempt, so up to six sends per batch before it is dropped with a warning. `0` disables retry entirely. Only retryable failures (`429`, `408`, `5xx`) are ever queued. |
 | `DUNETRACE_SHIP_BACKOFF_BASE_S` | `1.0` | First backoff delay in seconds; doubles per attempt and is jittered. |
 | `DUNETRACE_SHIP_BACKOFF_CAP_S` | `30.0` | Ceiling on any single backoff, `Retry-After` included — a header asking for longer than this is not honoured. |
 | `DUNETRACE_SHIP_MAX_QUEUED_EVENTS` | `10000` | Events the in-memory retry queue may hold; beyond it the oldest queued batches are dropped with a rate-limited warning. |
@@ -238,7 +238,7 @@ endpoint's config route.
 | `DUNETRACE_API_URL` | `http://localhost:8002` | Customer API base URL. |
 | `DUNETRACE_API_KEY` | `dt_dev_test` | Key used for those calls. The dev default matches what the quickstart accepts. |
 | `DUNETRACE_ENDPOINT` | `http://localhost:8001` | Ingest base URL, used by the server's example client. |
-| `DUNETRACE_MCP_READONLY` | `true` | Read-only unless explicitly set to `0` / `false` / `off`. Write tools are withheld by default. |
+| `DUNETRACE_MCP_READONLY` | `true` | Write tools are withheld unless the value is exactly `0`, `false`, or `no` — note that `off` is **not** accepted and leaves the server read-only. |
 
 ## Compose-only
 
