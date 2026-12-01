@@ -47,8 +47,8 @@ serves the SDK's detector config, and runs retention.
 | `ADMIN_API_KEY` | empty | Operator secret for `POST /v1/keys` (minting the first key on a fresh install) and the `/admin/*` routes. **Empty disables all of them** — the endpoint that mints admin credentials is closed by default, not open. |
 | `MAX_BATCH_SIZE` | `500` | Events accepted in one ingest request. Overflow is rejected, not truncated. |
 | `INGEST_MAX_BODY_BYTES` | `10485760` (10 MiB) | Cap on the request body for `/v1/ingest` and `/v1/deploy`, enforced before the body is buffered. Above it the service returns `413`. |
-| `RATE_LIMIT_REQUESTS` | `60` | Requests per minute per client IP. Keyless and `dt_dev_` requests share this budget instead of a key's. |
-| `RATE_LIMIT_RPM` | `600` | Fallback requests per minute per API key, used when the key has no stored value. Keys minted through either API are stamped from `DEFAULT_KEY_RATE_LIMIT_RPM`. Each `agent_id` gets 20% of its key's budget by default. |
+| `RATE_LIMIT_REQUESTS` | `60` | Declared in `Settings` as "per IP per minute", but nothing in the service reads it today. Per-client-IP traffic goes through the same per-key limiter as everything else, sized by `RATE_LIMIT_RPM`. Treat it as inert until some code consumes it. |
+| `RATE_LIMIT_RPM` | `600` | Fallback requests per minute per API key, used when the key has no stored value. Keys minted through either API are stamped from `DEFAULT_KEY_RATE_LIMIT_RPM`. Each `agent_id` gets 20% of its key's budget by default. This is also the default the limiter is built with, so keyless and `dt_dev_` requests are bounded by it too. |
 | `EVENT_RETENTION_DAYS` | `90` | Partitions older than this are dropped, at startup and then daily. See [Operations › Event retention](operations.md#event-retention). |
 | `DETECTOR_CONFIG` | `/app/detectors.yml` | Threshold overrides served to SDKs at `GET /v1/detector-config`, so the client-side pass fires at the same thresholds as the worker. A missing file is not an error. |
 | `OTLP_MAX_BODY_BYTES` | `10485760` (10 MiB) | Compressed-body cap for `/v1/otlp/traces`. |
@@ -57,7 +57,6 @@ serves the SDK's detector config, and runs retention.
 | `OTLP_MAX_SPANS_PER_SEC` | `1000` | Per-org span rate, so one org's burst cannot starve another's. |
 | `OTLP_MAX_INFLIGHT` | `100` | OTLP batches translated and persisted concurrently. |
 | `OTLP_RETRY_BUFFER_BATCHES` | `500` | Depth of the failed-persist retry buffer. Drop-oldest when full. |
-| `DUNETRACE_OTEL_*` | see [OTel export](#otel-export) | The detector service emits signal and policy spans; set the same values here as in the SDK. |
 
 ## Detector (`services/detector`)
 
@@ -75,6 +74,7 @@ Polls runs, applies the structural detectors, prunes `processed_runs`.
 | `PRUNE_BATCH_SIZE` | `10000` | Rows per delete batch when pruning `processed_runs`. |
 | `METRICS_PORT` | `9101` | `/metrics`, `/ready`, `/health`. `0` disables. |
 | `DUNETRACE_CUSTOM_DETECTORS_PATH` | `~/.dunetrace/detectors/` | Directory scanned at startup for Python-class custom detectors. See [Detectors](detectors.md#custom-detectors). |
+| `DUNETRACE_OTEL_*` | see [OTel export](#otel-export) | This process emits signal and policy spans through the Python SDK's `otel` module, so it reads the same `DUNETRACE_OTEL_*` block the agent does. Ingest receives OTLP but does not read these — they are not an ingest setting. |
 
 ## Alerts (`services/alerts`)
 
@@ -177,23 +177,31 @@ overrides it; constructor options always win.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `DUNETRACE_ENDPOINT` | `http://localhost:8001` | Ingest base URL. A DSN's endpoint, when given, wins over this. |
-| `DUNETRACE_DSN` | empty | Single string carrying endpoint and key, e.g. `http://key@host:8001`. |
-| `DUNETRACE_API_KEY` | empty | Key sent to ingest. A DSN's key wins over this. |
-| `DUNETRACE_API_URL` | `http://localhost:8002` | Customer API base URL — a different service from the ingest endpoint, used for policies and config. |
+| `DUNETRACE_ENDPOINT` | `http://localhost:8001` | Ingest base URL. Wins over the endpoint inside `DUNETRACE_DSN`; a constructor argument wins over both. |
+| `DUNETRACE_DSN` | empty | Endpoint plus key in one string, e.g. `https://key@host:8001`. Fills only the parts that neither a constructor argument nor the environment supplied — it is the fallback, not the authority. |
+| `DUNETRACE_API_KEY` | empty | Key sent to ingest. Wins over the key inside `DUNETRACE_DSN`. |
+| `DUNETRACE_API_URL` | `http://localhost:8002` | Customer API base URL — a different service from ingest. Used for pack listing and explain calls. Policy bundles and the detector config come from `DUNETRACE_ENDPOINT` (`GET /v1/policies`, `GET /v1/detector-config`), not from here. |
 | `DUNETRACE_AGENT_ID` | empty | Default `agent_id` when the run does not set one. Implicit runs fall back to the script name. |
+| `DUNETRACE_IMPLICIT_RUNS` | on | `false` turns implicit runs off, so only code inside `dt.run()` is recorded. |
 | `DUNETRACE_ATEXIT_TIMEOUT` | `2.0` | Seconds the `atexit` flush may spend shipping buffered events at interpreter exit. |
 | `DUNETRACE_MAX_FIELD_CHARS` | `8192` | Longest string kept per field; longer values are truncated before shipping. |
 | `DUNETRACE_OMIT_LLM_OUTPUT_TEXT` | off | `1` / `true` / `yes` drops LLM output text from events. Output length still ships, so length-based detectors keep working. |
 | `DUNETRACE_QUEUE_PATH` | `~/.dunetrace/queue.db` | SQLite queue used by `DurableRetryEmitter`. Matters on servers with no `HOME`. |
 | `DUNETRACE_POLICY_CACHE_PATH` | empty (cache off) | Directory where an agent caches downloaded policies so a process that starts while the policy server is unreachable can still enforce. Nothing is written unless this is set. |
 | `DUNETRACE_POLICY_SECRET` | empty | HMAC key verifying signed policy payloads. Must equal the Customer API's `POLICY_SIGNING_SECRET`. |
+| `DUNETRACE_POLICY_EVAL_REPORTING` | off | `1` ships one rate-limited `policy.evaluated` event per evaluation, for the dashboard's policy view. Off by default to protect the event budget. |
+| `DUNETRACE_SHIP_MAX_RETRIES` | `5` | Attempts per batch before it is dropped with a warning. `0` disables retry entirely. Only retryable failures (`429`, `408`, `5xx`) are ever queued. |
+| `DUNETRACE_SHIP_BACKOFF_BASE_S` | `1.0` | First backoff delay in seconds; doubles per attempt and is jittered. |
+| `DUNETRACE_SHIP_BACKOFF_CAP_S` | `30.0` | Ceiling on any single backoff, `Retry-After` included — a header asking for longer than this is not honoured. |
+| `DUNETRACE_SHIP_MAX_QUEUED_EVENTS` | `10000` | Events the in-memory retry queue may hold; beyond it the oldest queued batches are dropped with a rate-limited warning. |
 | `DUNETRACE_CUSTOM_DETECTORS_PATH` | `~/.dunetrace/detectors/` | Read by the detector service, not the SDK; listed here so the two names stay together. |
 
 ## OTel export
 
-Read by both SDKs and by the detector service, which emits signal and policy
-spans. Opt-in; nothing is exported unless `DUNETRACE_OTEL_ENABLED` is truthy.
+Read by both SDKs and by the detector process, which emits signal and policy
+spans through the Python SDK's own `otel` module. Opt-in; nothing is exported
+unless `DUNETRACE_OTEL_ENABLED` is truthy. Ingest receives OTLP trace bodies but
+does not read these settings.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -210,10 +218,11 @@ spans. Opt-in; nothing is exported unless `DUNETRACE_OTEL_ENABLED` is truthy.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `DUNETRACE_ENDPOINT` | `http://localhost:8001` | Ingest base URL. A DSN's endpoint wins over this. |
-| `DUNETRACE_DSN` | empty | Endpoint plus key in one string. |
-| `DUNETRACE_API_KEY` | empty | Key sent to ingest. A DSN's key wins over this. |
+| `DUNETRACE_ENDPOINT` | `http://localhost:8001` | Ingest base URL. Wins over the endpoint inside `DUNETRACE_DSN`; a constructor option wins over both. |
+| `DUNETRACE_DSN` | empty | Endpoint plus key in one string. Fills only the parts no constructor option and no environment variable supplied. |
+| `DUNETRACE_API_KEY` | empty | Key sent to ingest. Wins over the key inside `DUNETRACE_DSN`. |
 | `DUNETRACE_AGENT_ID` | empty | Default `agent_id`. |
+| `DUNETRACE_IMPLICIT_RUNS` | on | `false` turns implicit runs off. |
 | `DUNETRACE_IMPLICIT_RUN_IDLE_S` | `30` | Seconds of inactivity after which an implicit run closes. Values at or below zero are ignored; the minimum accepted is `0.01`. |
 | `DUNETRACE_OMIT_LLM_OUTPUT_TEXT` | off | Same semantics as the Python variable. |
 | `DUNETRACE_QUEUE_PATH` | `~/.dunetrace/queue-ts.db` | SQLite queue for `DurableRetryEmitter`. Deliberately a different filename from Python's, so a mixed deployment sharing `~/.dunetrace/` cannot corrupt the other's queue. |
@@ -242,6 +251,17 @@ except through the resulting `DATABASE_URL`.
 | `POSTGRES_PASSWORD` | none — **required** by `docker-compose.prod.yml` | Threaded into every service's `DATABASE_URL`. The quickstart uses `dunetrace`. |
 | `POSTGRES_DB` | `dunetrace` | Database name. |
 | `PYTHONPATH` | set per service | Makes the shared `dunetrace_schemas` package importable inside the images. |
+
+## Named but not read
+
+Three `DUNETRACE_`-prefixed strings look like settings but are not. Listed so a
+grep of the source does not send you looking for them:
+
+| Name | What it actually is |
+|---|---|
+| `DUNETRACE_ALLOW_MISSING_TEST_DEPS` | Escape hatch for the SDK's own test suite: it relaxes the import check when the optional test dependencies are absent. No runtime code reads it. |
+| `DUNETRACE_INGEST_URL` | Appears only inside a warning message in `buffer.py`. The variable the SDK reads is `DUNETRACE_ENDPOINT`. |
+| `DUNETRACE_OTEL_*` | A prefix used in comments; the concrete names are the rows in [OTel export](#otel-export). |
 
 ## Where the docs and the code disagreed
 
