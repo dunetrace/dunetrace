@@ -139,8 +139,15 @@ earlier, in middleware, and log their own line instead:
 | `202` | `POST /v1/ingest 202 …` | The batch was accepted and committed. |
 | `401` | `POST /v1/ingest 401 …` | The key was rejected (`Invalid or inactive API key`). See [401 / auth errors](#4-401--auth-errors). |
 | `413` | `Request body too large; rejected with 413. …` | The request body is larger than `INGEST_MAX_BODY_BYTES` (10 MiB by default). The SDK drops that batch and does not retry it. |
-| `429` | `Rate limit exceeded. retry_after=…` | Rate-limited: 600 requests a minute per key by default (keyless and `dt_dev_` requests share a per-client-IP budget instead), and each `agent_id` gets 20% of its key's budget. The SDK retries after `Retry-After`. See [Operations › Rate limiting](operations.md#rate-limiting). |
-| `503` | `POST /v1/ingest 503 …` | Postgres is unavailable; the SDK buffers and retries, but events during the outage can be lost. |
+| `429` | `Rate limit exceeded. retry_after=…` | Rate-limited: 600 requests a minute per key by default (keyless and `dt_dev_` requests share a per-client-IP budget instead), and each `agent_id` gets 20% of its key's budget. See [Operations › Rate limiting](operations.md#rate-limiting). |
+| `503` | `POST /v1/ingest 503 …` | Postgres is unavailable. The Python SDK keeps the batch and retries; the TypeScript SDK's default emitter drops it. Either way, events sent during the outage can be lost. |
+
+Retry behaviour after a rejected batch differs by SDK. The Python SDK keeps the
+batch and re-sends it after `Retry-After`. The TypeScript SDK's default
+`HttpBatchEmitter` just resolves `false` for the failed batch: the client does
+not keep it, and nothing reads `Retry-After`, so those events are gone unless
+you wrap the emitter in `DurableRetryEmitter`, which retries on its own cadence
+(every 30 s ± 5 s) rather than at the header's interval.
 
 `202` means "ingest stored it", not "the events formed a run". The runs list
 below only shows a run once the detector worker has processed it, which
@@ -309,9 +316,10 @@ Detectors such as `UNGROUNDED_DESTINATION`, `TOOL_ARGUMENT_FABRICATION` and
 `RETRIEVED_CONTENT_INJECTION` read the text passed as
 `tool_responded(output=...)` / `retrieval_responded(content=...)`. If that
 text is never sent, they stay silent even when the failure is real. Not every
-integration sends it: the LangChain/LangGraph and CrewAI callbacks record only
-the output's length. Check your framework's guide, and pass `output=` yourself
-in manual instrumentation.
+integration sends it: the LangChain/LangGraph callbacks record only the
+output's length, while the CrewAI callback sends both the length and the text.
+Check your framework's guide, and pass `output=` yourself in manual
+instrumentation.
 
 `AGENT_HANDOFF_FAILURE` goes wrong the other way. It fires `short_output` when
 a handoff tool reports fewer than 10 characters of output, and a
@@ -490,8 +498,9 @@ Check:
 
 If the detector worker is down, runs queue in the `events` table and are
 processed when it restarts — signals are delayed, not lost. If Postgres is
-down, ingest returns `503`; the SDK buffers and retries, but events during the
-outage can be lost. See [Architecture › Failure modes](architecture.md#failure-modes).
+down, ingest returns `503`; the Python SDK buffers and retries, the TypeScript
+SDK's default emitter drops the batch, and events during the outage can be lost
+either way. See [Architecture › Failure modes](architecture.md#failure-modes).
 
 If you changed `detectors.yml`, remember that only a restart applies it to the
 detector, alerts and ingest services.
