@@ -90,7 +90,7 @@ Slack/webhook/Linear, sends the weekly digest.
 | `ALERTS_SHARD_INDEX` | falls back to `SHARD_INDEX` | This alerts replica's bucket. |
 | `CLAIM_TIMEOUT_SECS` | `300` | How long a claim on a signal stays valid. Must exceed the worst-case delivery time for one batch, or a slow-but-alive worker's rows get stolen and delivered twice. |
 | `ALERT_DEDUP_WINDOW` | `3600` | Same `(agent_id, failure_type)` silenced for this many seconds after the first alert. `0` disables. |
-| `MAX_RETRIES` | `3` | Retries after the initial POST, so four requests in total before the alert is dropped (delays of 2 s, 4 s, 8 s). |
+| `MAX_RETRIES` | `3` | Retries after the initial POST, so up to four requests per destination within one poll (delays of 2 s, 4 s, 8 s). It is per poll, not a total — when every destination fails the claim is released and the signal is retried on the next poll. |
 | `RETRY_BACKOFF` | `2.0` | Seconds before the first retry; doubled each retry. |
 | `SLACK_WEBHOOK_URL` | empty | Set to enable Slack. Empty means no Slack delivery. |
 | `SLACK_CHANNEL` | `#agent-alerts` | Channel used when the webhook does not pin one. |
