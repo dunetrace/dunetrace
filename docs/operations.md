@@ -2,6 +2,8 @@
 
 Deploying the stack, retention, storage growth, and the manual controls available for the last two. The retention material covers `services/ingest` — the only service that writes to or prunes the `events` table.
 
+Every environment variable these commands expose — its default, which service reads it, and whether it is required — is listed in [configuration.md](configuration.md).
+
 ---
 
 ## Deploying
