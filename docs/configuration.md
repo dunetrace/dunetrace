@@ -12,7 +12,10 @@ Three things to know before using this page:
   read `.env` only to interpolate `${VAR}` references, so a variable reaches a
   running service only if that service's `environment:` block names it. Running a
   service outside Docker is different: each `config.py` reads `./.env` at import
-  time, and there every variable on this page applies. See
+  time, and for those services every variable in their own section below applies.
+  The Python SDK is not one of them — `Dunetrace()` reads only `os.environ` and
+  never loads `.env`, so a variable set only in `./.env` reaches no app that runs
+  outside Docker unless something else exports it. See
   [.env.example](../.env.example) for the compose wiring and
   [Operations](operations.md) for deployment.
 - **`AUTH_MODE` fails closed.** The code default is `prod` (every request needs a
@@ -83,7 +86,7 @@ Slack/webhook/Linear, sends the weekly digest.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `POLL_INTERVAL` | `10` | Seconds between claim cycles. |
+| `POLL_INTERVAL` | `10` | Seconds between claim cycles. The compose file pins this value literally for the alerts worker (10) and for the semantic worker (15), so `POLL_INTERVAL` in `.env` moves the detector only (`${POLL_INTERVAL:-5}` there); changing the alerts cadence needs a Compose override, not an `.env` line. |
 | `BATCH_SIZE` | `50` | Signals claimed per cycle. |
 | `SHARD_COUNT` | `1` | Shared with the detector worker. When the two are scaled differently, use `ALERTS_SHARD_COUNT`. |
 | `ALERTS_SHARD_COUNT` | falls back to `SHARD_COUNT` | Shard count for the alerts worker only. Set this when the detector runs N replicas but alerts runs one — otherwise that worker alerts only on bucket 0. |
@@ -167,13 +170,15 @@ dashboard's data.
 | `GITHUB_APP_SLUG` | empty | App slug, used to build the install URL. |
 | `SLACK_SIGNING_SECRET` | empty | Verifies Slack interactive callbacks. `POST /v1/slack/callback` carries no API-key dependency — the signature is its only credential, so outside `AUTH_MODE=dev` an unset secret means that route answers `403`. |
 | `POLICY_SIGNING_SECRET` | empty | HMAC-SHA256 key for signed remote policies; must equal the agent's `DUNETRACE_POLICY_SECRET`. Until set, a remote policy asking for `stop`, `require_approval`, `ask_human`, `switch_model` or `inject` is downgraded to log-only. See [Policies](policies.md). |
-| `DUNETRACE_MASTER_KEY` | empty | Fernet key encrypting per-org integration credentials at rest. Generate with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. Must match the integrations and alerts workers. |
+| `DUNETRACE_MASTER_KEY` | empty — **required** to store integration credentials | Fernet key encrypting per-org integration credentials at rest. With it unset `api_svc` refuses to encrypt (`ValueError`, answered as `503` on the routes that write credentials) instead of storing them in plaintext, and the alerts worker cannot decrypt them either. Generate with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`. Must match the integrations and alerts workers. |
 | `VOICE_PRICING_CONFIG` | `/app/voice-pricing.yml` | Price table used to cost voice runs. |
 
 ## Python SDK (`packages/sdk-py`)
 
-Read from the environment by `Dunetrace()` unless a constructor argument
-overrides it; constructor options always win.
+Read from the environment by `Dunetrace()` unless a constructor argument supplies
+a value. An empty string does not count as supplying one: `Dunetrace(api_key="")`
+still falls back to `DUNETRACE_API_KEY` and then to the key inside `DUNETRACE_DSN`,
+and `policy_secret=""` behaves the same way against `DUNETRACE_POLICY_SECRET`.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -183,6 +188,7 @@ overrides it; constructor options always win.
 | `DUNETRACE_API_URL` | `http://localhost:8002` | Customer API base URL — a different service from ingest. Used for pack listing and explain calls. Policy bundles and the detector config come from `DUNETRACE_ENDPOINT` (`GET /v1/policies`, `GET /v1/detector-config`), not from here. |
 | `DUNETRACE_AGENT_ID` | empty | Default `agent_id` when the run does not set one. Implicit runs fall back to the script name. |
 | `DUNETRACE_IMPLICIT_RUNS` | on | `false` turns implicit runs off, so only code inside `dt.run()` is recorded. |
+| `DUNETRACE_IMPLICIT_RUN_IDLE_S` | `30` | Seconds of inactivity after which an implicit run closes. Values at or below zero, and anything not a positive number, fall back to the default; the manager clamps to a 1-second minimum (`max(1.0, …)`), which is stricter than the TypeScript SDK's `0.01`. A constructor argument takes precedence over the variable. |
 | `DUNETRACE_ATEXIT_TIMEOUT` | `2.0` | Seconds the `atexit` flush may spend shipping buffered events at interpreter exit. |
 | `DUNETRACE_MAX_FIELD_CHARS` | `8192` | Longest string kept per field; longer values are truncated before shipping. |
 | `DUNETRACE_OMIT_LLM_OUTPUT_TEXT` | off | `1` / `true` / `yes` drops LLM output text from events. Output length still ships, so length-based detectors keep working. |
@@ -251,7 +257,7 @@ except through the resulting `DATABASE_URL`.
 | `POSTGRES_PASSWORD` | none — **required** by `docker-compose.prod.yml` | Threaded into every service's `DATABASE_URL`. The quickstart uses `dunetrace`. |
 | `POSTGRES_DB` | `dunetrace` | Database name. |
 | `PYTHONPATH` | set per service | Makes the shared `dunetrace_schemas` package importable inside the images. |
-| `DASHBOARD_BIND` | `127.0.0.1:` | Host-interface prefix of the dashboard's published port (`"${DASHBOARD_BIND-127.0.0.1:}3000:80"` in the base file): the quickstart keeps it on loopback, an empty value publishes it on every interface, which is what the production override does. It is the only port the production stack publishes. |
+| `DASHBOARD_BIND` | `127.0.0.1:` | Host-interface prefix of the dashboard's published port (`"${DASHBOARD_BIND-127.0.0.1:}3000:80"` in the base file): the quickstart keeps it on loopback, an empty value publishes it on every interface. The production override does **not** set it — its usage line asks you to pass `DASHBOARD_BIND=` on the command or put it in `.env` — so a prod stack started without it still has a dashboard only the host can reach. It is the only port the production stack can publish; Postgres, ingest and the customer API keep the base file's `127.0.0.1` bindings. |
 
 ## Named but not read
 
