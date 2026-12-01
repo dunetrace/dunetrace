@@ -142,12 +142,24 @@ earlier, in middleware, and log their own line instead:
 | `429` | `Rate limit exceeded. retry_after=…` | Rate-limited: 600 requests a minute per key by default (keyless and `dt_dev_` requests share a per-client-IP budget instead), and each `agent_id` gets 20% of its key's budget. See [Operations › Rate limiting](operations.md#rate-limiting). |
 | `503` | `POST /v1/ingest 503 …` | Postgres is unavailable. The Python SDK keeps the batch and retries; the TypeScript SDK's default emitter drops it. Either way, events sent during the outage can be lost. |
 
-Retry behaviour after a rejected batch differs by SDK. The Python SDK keeps the
-batch and re-sends it after `Retry-After`. The TypeScript SDK's default
-`HttpBatchEmitter` just resolves `false` for the failed batch: the client does
-not keep it, and nothing reads `Retry-After`, so those events are gone unless
-you wrap the emitter in `DurableRetryEmitter`, which retries on its own cadence
-(every 30 s ± 5 s) rather than at the header's interval.
+Retry behaviour after a rejected batch differs by SDK, and by what the server
+said. The Python SDK queues only retryable failures — `429`, `408` and `5xx` —
+and re-sends them with a jittered exponential backoff: 5 attempts by default
+(`DUNETRACE_SHIP_MAX_RETRIES`), after which the batch is dropped with a warning.
+A `Retry-After` header raises the floor for the next attempt, but the whole delay
+is capped at 30 s (`DUNETRACE_SHIP_BACKOFF_CAP_S`), so a header asking for longer
+than that is not honoured. Permanent refusals — `400`, `401`, `403`, `413`,
+`422` — are dropped at once: the same bytes would fail the same way.
+
+The TypeScript SDK's default `HttpBatchEmitter` just resolves `false` for the
+failed batch: the client does not keep it, and nothing reads `Retry-After`, so
+those events are gone. `DurableRetryEmitter` writes the failed batch to a local
+SQLite queue instead — but only if the optional `better-sqlite3` dependency is
+installed; without it the wrapper warns and still drops the batch. It also has no
+timer of its own: it retries the backlog inside `ship()`, at most once every
+30 s ± 5 s, and the client only calls `ship()` when it has events to send. An
+agent that goes quiet can leave a queued batch on disk until its next send, long
+after ingest has recovered.
 
 `202` means "ingest stored it", not "the events formed a run". The runs list
 below only shows a run once the detector worker has processed it, which
