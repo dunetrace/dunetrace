@@ -251,6 +251,7 @@ except through the resulting `DATABASE_URL`.
 | `POSTGRES_PASSWORD` | none — **required** by `docker-compose.prod.yml` | Threaded into every service's `DATABASE_URL`. The quickstart uses `dunetrace`. |
 | `POSTGRES_DB` | `dunetrace` | Database name. |
 | `PYTHONPATH` | set per service | Makes the shared `dunetrace_schemas` package importable inside the images. |
+| `DASHBOARD_BIND` | `127.0.0.1:` | Host-interface prefix of the dashboard's published port (`"${DASHBOARD_BIND-127.0.0.1:}3000:80"` in the base file): the quickstart keeps it on loopback, an empty value publishes it on every interface, which is what the production override does. It is the only port the production stack publishes. |
 
 ## Named but not read
 
