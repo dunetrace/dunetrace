@@ -143,9 +143,11 @@ earlier, in middleware, and log their own line instead:
 | `503` | `POST /v1/ingest 503 …` | Postgres is unavailable. The Python SDK keeps the batch and retries; the TypeScript SDK's default emitter drops it. Either way, events sent during the outage can be lost. |
 
 Retry behaviour after a rejected batch differs by SDK, and by what the server
-said. The Python SDK queues only retryable failures — `429`, `408` and `5xx` —
-and re-sends them with a jittered exponential backoff: 5 attempts by default
-(`DUNETRACE_SHIP_MAX_RETRIES`), after which the batch is dropped with a warning.
+said. The Python SDK queues only retryable failures — `429`, `408`, `5xx`,
+connection failures, timeouts and a full disk — and re-sends them with a jittered
+exponential backoff: 5 retries after the first send, so 6 attempts in total,
+by default (`DUNETRACE_SHIP_MAX_RETRIES`), after which the batch is dropped with a
+warning.
 A `Retry-After` header raises the floor for the next attempt, but the whole delay
 is capped at 30 s (`DUNETRACE_SHIP_BACKOFF_CAP_S`), so a header asking for longer
 than that is not honoured. Permanent refusals — `400`, `401`, `403`, `413`,
