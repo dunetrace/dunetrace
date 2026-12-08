@@ -31,7 +31,7 @@ Policy checks are synchronous and O(1) — running totals for `error_count` and 
 The `trigger="signal"` condition (see [Condition reference](#condition-reference)
 below) can only ever match a **structural** detector signal — never a
 [semantic evaluation](semantic-evaluation.md) finding. This isn't a policy
-choice enforced by a check somewhere; it's true by construction: `trigger="signal"`
+choice; it's true by construction: `trigger="signal"`
 runs the SDK's own in-process detector battery
 (`dunetrace.detectors.run_detectors` over the per-agent list built from
 `GET /v1/detector-config` — the 33 in-path detectors of the 37 in
@@ -47,6 +47,18 @@ entirely after a run completes, in a separate `semantic_worker` service the
 SDK never calls into — there is no code path by which an in-process policy
 check could see a semantic finding, because none exist yet at the moment the
 check runs.
+
+Because such a policy could never fire, it is refused when it is created
+rather than stored as a guardrail that prevents nothing. `POST`/`PUT
+/v1/policies`, the MCP `create_policy` tool and `dt.add_policy()` all reject a
+`signal` condition naming a type no in-path detector produces: a semantic
+finding, one of the four server-only detectors (`PROMPT_INJECTION_SIGNAL`,
+`HANDOFF_CONTEXT_LOSS`, `DELEGATION_LOOP`, `MEMORY_GROWTH_PATTERN`), or a
+custom detector. Pack detector types are accepted. A remote policy already
+stored with such a condition is skipped by the SDK with an ERROR log, and the
+rest of the batch still installs. Each signal from `GET /v1/signals` carries
+`policy_enforceable`, which the dashboard uses to offer a policy only where
+one can act.
 
 This also means policies (a **runtime prevention** mechanism) can never
 "prevent" a semantic-evaluation finding — by the time semantic evaluation
@@ -100,14 +112,22 @@ dt.add_policy(
 
 ## Remote policies (dashboard-managed)
 
-When `api_key` and `endpoint` are set, the SDK fetches policies from the backend at run start and caches them for 60 seconds per agent. Policies defined in the dashboard apply automatically — no code changes needed.
+When an endpoint is set, the SDK fetches policies from the backend at run start and caches them for 60 seconds per agent. It sends its API key when it has one; a dev-mode backend (the local quickstart) serves the fetch without one, as it does ingest. Policies defined in the dashboard apply automatically — no code changes needed.
 
 ```python
-dt = Dunetrace(api_key="dt_...", endpoint="https://ingest.dunetrace.com")
+dt = Dunetrace(api_key="dt_...", endpoint="https://ingest.example.com")
 # Policies defined in the dashboard are pulled at run start.
 ```
 
 Local policies (added via `add_policy`) take priority over remote ones at the same `priority` level and are never replaced by remote fetches.
+
+**Wildcard policies follow the freshest fetch.** Every agent's fetch returns the
+org's `agent_id="*"` policies alongside its own, and one process holds a bundle
+per agent. A wildcard policy is taken only from the most recently loaded
+bundle, so disabling or deleting it takes effect at the next fetch for any
+agent, rather than lingering in an older bundle that has not been refreshed. A
+bundle primed from the on-disk cache counts as loaded when the cache file was
+written, not when it was read.
 
 **Long-running agents:** the 60-second remote refresh window means a newly pushed policy may not reach an already-running agent until its next run. Signal-trigger policy checks (`trigger="signal"`) cache whether any such policy is active per engine generation — adding a new signal policy via `add_policy()` mid-run takes effect on the next policy-checked event.
 
@@ -117,14 +137,14 @@ The fetch runs on a background thread at run start and never blocks or fails the
 
 - **Retry on a backoff, not the TTL.** Only a *successful* load starts the 60-second refresh window. A failed fetch is retried after 2s, then 4s, 8s, and every 15s after that (capped — well under the TTL), until one succeeds. A single failure therefore costs seconds of stale guardrails, not a minute. Concurrent runs starting together still make one request: an in-flight guard per agent replaces the old "mark as fetched before the request" stampede guard.
 - **Log levels.** The first failure in a streak logs at `WARNING` on the `dunetrace` logger with the agent id, the endpoint host, the exception class and message, and the next retry delay. Later failures in the same streak log at `DEBUG` (one warning per outage, not one per retry). The fetch that ends a streak logs at `INFO`: `recovered after N failure(s)`.
-- **Staleness on the wire.** When [evaluation reporting](policies/condition-expressions.md#debugging-why-did-my-policy-fire) is enabled, every `policy.evaluated` payload carries `policy_bundle_stale` (bool) and `policy_bundle_age_s` (float, or `null`). `policy_bundle_age_s` is the seconds since the last successful remote load for that agent; `policy_bundle_stale` is `true` when remote fetching is configured and either no load has ever succeeded for that agent or a refresh is overdue (`age_s` past 60s). A client with no `api_key` has nothing to be stale relative to and reports `false` / `null`. Only this opt-in payload changed; the default wire format is unchanged.
+- **Staleness on the wire.** When [evaluation reporting](policies/condition-expressions.md#debugging-why-did-my-policy-fire) is enabled, every `policy.evaluated` payload carries `policy_bundle_stale` (bool) and `policy_bundle_age_s` (float, or `null`). `policy_bundle_age_s` is the seconds since the last successful remote load for that agent; `policy_bundle_stale` is `true` when remote fetching is configured and either no load has ever succeeded for that agent or a refresh is overdue (`age_s` past 60s). A client with no endpoint (one built with only a custom `emitter=`) has nothing to be stale relative to and reports `false` / `null`. Only this opt-in payload changed; the default wire format is unchanged.
 
 **Optional on-disk cache.** A process that starts while the policy server is unreachable has no bundle at all until a fetch succeeds. To close that gap, point `policy_cache_path` (or `DUNETRACE_POLICY_CACHE_PATH`) at a writable directory:
 
 ```python
 dt = Dunetrace(
     api_key="dt_...",
-    endpoint="https://ingest.dunetrace.com",
+    endpoint="https://ingest.example.com",
     policy_cache_path="/var/lib/my-agent/dunetrace-policies",
 )
 ```
@@ -139,7 +159,7 @@ Every successful fetch writes the raw server response for that agent to `<path>/
 |---|---|---|
 | `tool_call_count` | int | Total tool calls in the run so far |
 | `step_count` | int | Current step index |
-| `cost_usd` | float | Accumulated LLM cost in USD (model-aware pricing) |
+| `cost_usd` | float | Accumulated LLM cost in USD, priced from the SDK's model table (`dunetrace/pricing.py`, the same one the dashboard's cost figures use). A model not in the table is priced at $1 / $4 per 1M input / output tokens |
 | `error_count` | int | Failed tool calls (`success=False`) |
 | `finish_reason` | str | Latest LLM `finish_reason` (e.g. `"length"`, `"stop"`, `"tool_calls"`) |
 | `llm_latency_ms` | int | Latest LLM call latency in milliseconds |
@@ -210,11 +230,16 @@ If you configure an advisory action but never read the corresponding attribute i
 your agent code, the action is a silent no-op. See [switch_model](#switch_model) /
 [inject_prompt](#inject_prompt) for the read pattern.
 
-**Conflict footgun:** only the highest-priority matching policy fires per event
-(lower `priority` number wins). A high-priority `log`/advisory policy on the same
-trigger will therefore **suppress** a lower-priority `stop`/`require_approval`
-safety policy. Give safety-critical `stop`/`require_approval` policies the highest
-priority (lowest number), and avoid stacking other policies on the same trigger.
+**Conflict footgun:** among policies that act, only the highest-priority match
+fires per event (lower `priority` number wins). A high-priority advisory policy
+(`switch_model`, `inject_prompt`, ...) on the same trigger will therefore
+**suppress** a lower-priority `stop`/`require_approval` safety policy. Give
+safety-critical `stop`/`require_approval` policies the highest priority (lowest
+number), and avoid stacking other acting policies on the same trigger. `log`
+policies are exempt: they never compete for the event (see
+[Conflict resolution](#conflict-resolution)). That includes a remote policy
+downgraded to log-only for want of a signature, which used to mask a local
+`stop` at a lower priority.
 
 ### `stop`
 
@@ -276,9 +301,10 @@ Now any call to the `wire_money` tool (via `@dt.tool` or `run.tool_called("wire_
 
 ## Conflict resolution
 
-When multiple policies match simultaneously, only the highest-priority one fires per event (lower `priority` number = higher priority). The others are skipped for that event. If the same policy matches on the next event it will fire then, unless it has already been added to `_triggered_policies`.
+When multiple policies match simultaneously, every matching `log` policy fires, and of the policies that act (every other action type) only the highest-priority one fires (lower `priority` number = higher priority). The other acting policies are skipped for that event. If the same policy matches on the next event it will fire then, unless it has already been added to `_triggered_policies`.
 
-- A `stop` policy raises immediately — lower-priority policies in the same event never execute.
+- `log` policies are recorded first, then the acting policy runs. An audit log on the same trigger as a `stop` therefore records the event the stop fired on.
+- A `stop` policy raises immediately — lower-priority acting policies in the same event never execute.
 - Multiple `inject_prompt` policies that fire on different events accumulate additively in `run.prompt_additions`.
 - Multiple `switch_model` policies: whichever fires last wins — the override is overwritten silently.
 
@@ -290,7 +316,7 @@ When multiple policies match simultaneously, only the highest-priority one fires
 |---|---|---|
 | `name` | required | Human-readable label shown in `policy.triggered` events |
 | `condition` | required | `{trigger, operator, value}` dict; may also carry an optional [`match` expression block](policies/condition-expressions.md) |
-| `action` | required | `{type, params?}` dict |
+| `action` | required | `{type, params?}` dict. An unknown `type` raises `PolicyConfigError` with the closest valid name, instead of loading a policy that matches and does nothing |
 | `agent_id` | `"*"` | `"*"` applies to all agents; pass a specific agent_id to scope |
 | `priority` | `100` | Lower numbers fire first |
 | `enabled` | `True` | Set to `False` to disable without removing |
@@ -312,7 +338,7 @@ When multiple policies match simultaneously, only the highest-priority one fires
 ```python
 dt = Dunetrace(
     api_key="dt_...",
-    endpoint="https://ingest.dunetrace.com",
+    endpoint="https://ingest.example.com",
     policy_secret="your-shared-secret",
 )
 ```
@@ -380,8 +406,9 @@ REST API — the writes need the `admin` scope, `GET` any key in the org:
 | `POST /v1/policies` | Create a policy |
 | `GET /v1/policies/{id}` | Get a single policy |
 | `GET /v1/policies/{id}/evaluations` | Recent evaluation results — why the policy did/didn't fire (see [Condition expressions › Debugging](policies/condition-expressions.md#debugging-why-did-my-policy-fire)) |
-| `PUT /v1/policies/{id}` | Replace a policy |
+| `PUT /v1/policies/{id}` | Update fields; `{"mode": "enforcing"}` promotes a dry-run policy |
 | `DELETE /v1/policies/{id}` | Delete a policy |
 | `PATCH /v1/policies/{id}/toggle` | Enable / disable |
+| `GET /v1/policies/{id}/dry-run-summary` | What a [dry-run](policies/dry-run.md) policy would have done: fire rate, runs, matched branches |
 
-The ingest endpoint also exposes `GET /v1/policies?agent_id=...&api_key=...` (used by the SDK for remote fetch).
+The ingest endpoint also exposes `GET /v1/policies?agent_id=...` (used by the SDK for remote fetch), authenticated by `Authorization: Bearer <key>`; a dev-mode backend serves it without a key.

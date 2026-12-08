@@ -212,6 +212,11 @@ if _PYDANTIC:
         why_it_matters: str
         evidence_summary: str
         suggested_fixes: List[Dict[str, Any]]
+        # True when a runtime policy can act on this failure type: some
+        # in-path SDK detector produces it. Semantic findings, server-only
+        # detectors and custom detectors are False; a signal policy naming
+        # them is refused at create time because it could never fire.
+        policy_enforceable: bool = False
 
     class SignalListResponse(_Model):
         signals: List[SignalDetail]
@@ -825,6 +830,7 @@ else:
         why_it_matters: str
         evidence_summary: str
         suggested_fixes: List[Dict[str, Any]]
+        policy_enforceable: bool = False
 
         def model_dump(self):
             import dataclasses

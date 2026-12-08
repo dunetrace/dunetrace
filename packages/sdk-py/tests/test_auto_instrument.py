@@ -3598,8 +3598,8 @@ class TestMistralDeploymentDetection(unittest.TestCase):
 
 
 class TestMistralSdkPricing(unittest.TestCase):
-    """The SDK price table feeds compute_run_cost, which feeds the cost_usd
-    policy trigger. A missing model silently prices at _DEFAULT_PRICE."""
+    """dunetrace.pricing feeds compute_run_cost, which feeds the cost_usd
+    policy trigger. A missing model silently prices at DEFAULT_PRICE."""
 
     def _cost(self, model, prompt, completion):
         from dunetrace.models import LlmCall
@@ -3639,17 +3639,16 @@ class TestMistralSdkPricing(unittest.TestCase):
         self.assertAlmostEqual(self._cost("codestral-embed", 1_000_000, 0), 0.15)
 
     def test_codestral_embed_does_not_take_the_chat_rate(self):
-        """_price_for walks the table in insertion order with a substring
-        fallback, so codestral-embed has to be listed before codestral."""
+        """Longest key wins, so codestral-embed does not resolve to codestral."""
         self.assertAlmostEqual(self._cost("codestral-embed", 1_000_000, 0), 0.15)
 
     def test_ministral_does_not_collide_with_mistral_small(self):
         self.assertAlmostEqual(self._cost("ministral-8b-latest", 1_000_000, 0), 0.15)
 
     def test_mistral_no_longer_falls_back_to_default_price(self):
-        from dunetrace.policies import _DEFAULT_PRICE
+        from dunetrace.pricing import DEFAULT_PRICE
 
-        default = 1_000_000 * _DEFAULT_PRICE["input"]
+        default = DEFAULT_PRICE[0]  # USD for 1M input tokens
         self.assertNotAlmostEqual(self._cost("mistral-large-latest", 1_000_000, 0), default)
 
 

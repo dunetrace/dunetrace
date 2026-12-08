@@ -10,8 +10,12 @@ pipeline.
 
 THE FINGERPRINT
 ---------------
-    output_length = 0 AND finish_reason = 'stop'
+    output_length = 0 AND finish_reason is a normal stop
     AND completion_tokens = 0 AND latency_ms > 0
+
+"A normal stop" is dunetrace.finish_reasons.NATURAL_STOP_FINISH_REASONS, the
+set the detector's _matches_degraded_fingerprint uses ("stop", "end_turn",
+...). Matching only 'stop' left every Anthropic agent out of this query.
 
 A call that measurably took time and measurably produced nothing. `latency_ms > 0`
 is what separates a real round-trip from a call that never happened. A genuinely
@@ -26,10 +30,10 @@ fallback branches and substituted ("", "stop"), producing this fingerprint on
 100% of calls — and firing EMPTY_LLM_RESPONSE, a HIGH-severity behavioural
 alert, on every run including the control.
 
-Note the fingerprint keys on `finish_reason = 'stop'`. Post-provenance the SDK
+Note the fingerprint keys on a normal stop. Post-provenance the SDK
 omits finish_reason entirely when it could not read one, so a *current* SDK
 produces NULL there and is caught by the `finish_reason IS NULL` arm below. Both
-arms are needed: the 'stop' arm catches events already in the database, and
+arms are needed: the normal-stop arm catches events already in the database, and
 every agent still running an SDK from before provenance existed.
 
 PROVIDER
@@ -43,6 +47,8 @@ call_id.
 """
 
 from __future__ import annotations
+
+from dunetrace.finish_reasons import NATURAL_STOP_FINISH_REASONS
 
 # One template, two dialect renderings. The docs quote the Postgres rendering
 # and the test exercises the SQLite one; both come from here, so a change to the
@@ -75,14 +81,14 @@ SELECT
     COUNT(*) AS llm_calls,
     SUM(CASE
             WHEN CAST(r.output_length AS INTEGER) = 0
-             AND (r.finish_reason = 'stop' OR r.finish_reason IS NULL)
+             AND (LOWER(r.finish_reason) IN ({natural_stop}) OR r.finish_reason IS NULL)
              AND CAST(r.completion_tokens AS INTEGER) = 0
              AND CAST(r.latency_ms AS INTEGER) > 0
             THEN 1 ELSE 0
         END) AS blank_calls,
     CAST(SUM(CASE
             WHEN CAST(r.output_length AS INTEGER) = 0
-             AND (r.finish_reason = 'stop' OR r.finish_reason IS NULL)
+             AND (LOWER(r.finish_reason) IN ({natural_stop}) OR r.finish_reason IS NULL)
              AND CAST(r.completion_tokens AS INTEGER) = 0
              AND CAST(r.latency_ms AS INTEGER) > 0
             THEN 1 ELSE 0
@@ -96,6 +102,9 @@ GROUP BY r.org_id, r.agent_id, COALESCE(c.provider, 'unknown')
 HAVING COUNT(*) >= {min_calls}
 ORDER BY blank_fraction DESC, llm_calls DESC
 """
+
+# Literals from a fixed module constant (never user input), rendered once.
+_NATURAL_STOP_SQL = ", ".join(f"'{reason}'" for reason in sorted(NATURAL_STOP_FINISH_REASONS))
 
 # Above this fraction, the agent is not misbehaving — the telemetry is.
 BROKEN_INSTRUMENTATION_THRESHOLD = 0.30
@@ -135,4 +144,9 @@ def blank_response_rate_sql(
         time_filter = f"AND e.received_at >= NOW() - INTERVAL '{int(since_days)} days'"
     else:
         time_filter = f"AND e.received_at >= datetime('now', '-{int(since_days)} days')"
-    return _TEMPLATE.format(min_calls=int(min_calls), time_filter=time_filter, **accessors)
+    return _TEMPLATE.format(
+        min_calls=int(min_calls),
+        time_filter=time_filter,
+        natural_stop=_NATURAL_STOP_SQL,
+        **accessors,
+    )

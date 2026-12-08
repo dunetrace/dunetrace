@@ -41,8 +41,11 @@ If you built the stack locally, drop `-f docker-compose.ghcr.yml`.
 
 ### 1.2 Is the SDK pointed at ingest, not at the Customer API?
 
-For the core Python SDK, the ingest endpoint is `DUNETRACE_ENDPOINT` (default
-`http://localhost:8001`), or the endpoint part of a DSN:
+For the core Python SDK, the ingest endpoint is the `endpoint=` argument,
+`DUNETRACE_ENDPOINT`, or the endpoint part of a DSN. There is no default: with
+none of them set, `Dunetrace()` raises `MissingEndpointError` at startup, and
+the message names the fix. The local stack's ingest is `http://localhost:8001`.
+A DSN looks like:
 
 ```bash
 export DUNETRACE_DSN='https://<api_key>@ingest.example.com'

@@ -31,8 +31,11 @@ Type coercion (documented, deterministic — see docs/policies/condition-express
     Lists and tuples compare by element (so the parser's list→tuple
     normalization is invisible).
   - ``in``/``not_in``/``contains``: membership using the same ``eq`` semantics.
-  - ``matches``: regex (ReDoS-safe ``regex`` engine, per-call timeout) against
-    string values only.
+  - ``matches``: regex against string values only. Patterns with a
+    catastrophic-backtracking shape are refused at parse time (regex_safety);
+    when the optional ``regex`` package is installed, each call also gets a
+    timeout. The core SDK does not require it, so stdlib ``re`` (no timeout)
+    is the common case.
 """
 
 from __future__ import annotations
@@ -227,14 +230,17 @@ def _contains(actual: Any, expected: Any) -> bool:
 
 @functools.lru_cache(maxsize=512)
 def _compile(pattern: str):
-    """Compile (and cache) a regex with the ReDoS-safe ``regex`` engine, falling
-    back to stdlib ``re`` only if ``regex`` is unavailable. Patterns are already
-    compile-validated at parse time; this just memoizes the compiled object."""
+    """Compile (and cache) a pattern. Uses the ``regex`` package when it is
+    installed (``pip install dunetrace[regex]``), for its per-call timeout;
+    otherwise stdlib ``re``, which has none. The core SDK is stdlib-only, so
+    the fallback is the default, not an edge case: the protection that always
+    applies is the parse-time screen (regex_safety), which refuses the
+    catastrophic shapes before a pattern gets here."""
     try:
         import regex as _re
 
         return _re.compile(pattern), True  # True → supports timeout kwarg
-    except ImportError:  # pragma: no cover - regex is a declared dependency
+    except ImportError:
         import re as _re
 
         return _re.compile(pattern), False
@@ -247,7 +253,7 @@ def _matches(actual: Any, pattern: str, timeout_ms: float) -> bool:
     try:
         if has_timeout:
             return compiled.search(actual, timeout=timeout_ms / 1000.0) is not None
-        return compiled.search(actual) is not None  # pragma: no cover - fallback
+        return compiled.search(actual) is not None
     except TimeoutError:
         logger.warning(
             "Regex 'matches' timed out after %.1fms on pattern %r — treated as "

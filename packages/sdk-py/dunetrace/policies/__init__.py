@@ -12,7 +12,7 @@ propagates. Three ways to load policies:
        )
 
   2. Remote fetch — auto-pulled from the ingest endpoint at run start:
-       dt = Dunetrace(api_key="dt_live_...", endpoint="https://ingest.dunetrace.com")
+       dt = Dunetrace(endpoint="https://ingest.example.com", api_key="dt_live_...")
        # Policies defined in the dashboard apply automatically.
 
 Supported triggers:
@@ -83,6 +83,7 @@ from typing import (
     cast,
 )
 
+from dunetrace.pricing import estimate_cost
 from dunetrace.remote_fetch import RemoteFetchState
 
 # Expression-based conditions (condition.match). Parser + immutable tree; the
@@ -176,68 +177,18 @@ ENFORCING_ACTIONS = frozenset(
     }
 )
 
-# ── Token pricing (USD per token, as of 2025) ─────────────────────────────────
-# Matched by prefix — longest match wins. Falls back to _DEFAULT_PRICE.
-
-_MODEL_PRICES: Dict[str, Dict[str, float]] = {
-    "claude-opus-4": {"input": 15.00e-6, "output": 75.00e-6},
-    "claude-sonnet-4": {"input": 3.00e-6, "output": 15.00e-6},
-    "claude-haiku-4": {"input": 0.80e-6, "output": 4.00e-6},
-    "claude-3-5-sonnet": {"input": 3.00e-6, "output": 15.00e-6},
-    "claude-3-5-haiku": {"input": 0.80e-6, "output": 4.00e-6},
-    "claude-3-opus": {"input": 15.00e-6, "output": 75.00e-6},
-    "gpt-4o-mini": {"input": 0.15e-6, "output": 0.60e-6},
-    # 2.50/10.00, matching explainer_svc/cost.py. The SDK table carried the
-    # original May-2024 launch price long after it was cut, so a cost_usd
-    # policy threshold evaluated in-process fired at half the real spend
-    # while the server-side rollups for the same run disagreed.
-    "gpt-4o": {"input": 2.50e-6, "output": 10.00e-6},
-    "gpt-4-turbo": {"input": 10.00e-6, "output": 30.00e-6},
-    "gpt-3.5-turbo": {"input": 0.50e-6, "output": 1.50e-6},
-    # Mistral, verified against https://mistral.ai/pricing/api on 2026-08-08.
-    # Order matters here: _price_for() walks this dict in insertion order and
-    # falls back to a substring test, so "codestral-embed" has to be seen
-    # before "codestral" or the chat rate would win for the embedding model.
-    # Note mistral.ai/pricing (the FAQ page, not /pricing/api) still quotes the
-    # retired $2/$6 Large rate. The per-model cards agree with the numbers here.
-    # Reasoning (magistral) and coding (devstral) families. Verified against
-    # https://mistral.ai/pricing/api on 2026-08-09. No substring collision with
-    # the mistral-* rows: "magistral" does not contain "mistral".
-    "magistral-medium": {"input": 2.00e-6, "output": 5.00e-6},
-    "magistral-small": {"input": 0.50e-6, "output": 1.50e-6},
-    "devstral-medium": {"input": 0.40e-6, "output": 2.00e-6},
-    "devstral-small": {"input": 0.10e-6, "output": 0.30e-6},
-    "mistral-medium": {"input": 1.50e-6, "output": 7.50e-6},
-    "mistral-large": {"input": 0.50e-6, "output": 1.50e-6},
-    "mistral-small": {"input": 0.15e-6, "output": 0.60e-6},
-    "ministral-3b": {"input": 0.10e-6, "output": 0.10e-6},
-    "ministral-8b": {"input": 0.15e-6, "output": 0.15e-6},
-    "ministral-14b": {"input": 0.20e-6, "output": 0.20e-6},
-    "codestral-embed": {"input": 0.15e-6, "output": 0.0},
-    "codestral": {"input": 0.30e-6, "output": 0.90e-6},
-    # Embeddings bill on input only, so output is 0 rather than absent. Leaving
-    # it out would fall through to _DEFAULT_PRICE and charge 12.00e-6 per
-    # output token against a response that has none.
-    "mistral-embed": {"input": 0.10e-6, "output": 0.0},
-}
-_DEFAULT_PRICE: Dict[str, float] = {"input": 3.00e-6, "output": 12.00e-6}
-
-
-def _price_for(model: str) -> Dict[str, float]:
-    for key, price in _MODEL_PRICES.items():
-        if model.startswith(key) or key in model:
-            return price
-    return _DEFAULT_PRICE
-
 
 def compute_run_cost(llm_calls: list) -> float:
-    """Sum USD cost across all LLM calls tracked in a RunState."""
+    """Sum USD cost across all LLM calls tracked in a RunState. Priced from
+    dunetrace.pricing, the same table every server-side cost rollup uses, so
+    a cost_usd threshold means the number the dashboard shows."""
     total = 0.0
     for lc in llm_calls:
-        p = int(getattr(lc, "prompt_tokens", None) or 0)
-        c = int(getattr(lc, "completion_tokens", None) or 0)
-        price = _price_for(getattr(lc, "model", "") or "")
-        total += p * price["input"] + c * price["output"]
+        total += estimate_cost(
+            getattr(lc, "model", "") or "",
+            int(getattr(lc, "prompt_tokens", None) or 0),
+            int(getattr(lc, "completion_tokens", None) or 0),
+        )
     return total
 
 
@@ -326,6 +277,33 @@ DEFAULT_MODE = "enforcing"
 DRY_RUN_MODE = "dry_run"
 VALID_MODES: FrozenSet[str] = frozenset({DEFAULT_MODE, DRY_RUN_MODE})
 
+#: Every action type RunContext knows how to execute. The Customer API imports
+#: this rather than restating it (routers/policies.py), same as VALID_TRIGGERS.
+#: An action outside it used to register cleanly from dt.add_policy() and then,
+#: because nothing executed it and nothing marked it fired, win every
+#: evaluation tick for the rest of the run, masking every enforcing policy
+#: below it. "log" is the default when a policy names no type.
+VALID_ACTIONS: FrozenSet[str] = frozenset(
+    {
+        "log",
+        "stop",
+        "switch_model",
+        "inject_prompt",
+        # Voice-agent actions
+        "stop_current_tts",
+        "escalate_to_human",
+        "inject_recovery_prompt",
+        "slow_response_pace",
+        # Human-in-the-loop
+        "require_approval",
+    }
+)
+
+#: The one action that re-fires on every tick its condition holds and never
+#: competes for the tick: it changes nothing, so it cannot conflict with an
+#: enforcing policy. See PolicyEngine.decide().
+LOG_ACTION: str = "log"
+
 
 #: Derived from the operator table itself, so the two can never disagree.
 VALID_OPERATORS: FrozenSet[str] = frozenset(_OPERATORS)
@@ -398,6 +376,60 @@ def _reject_list_trigger_operator(trigger: str, operator: str, value: Any, where
         f"Policy{where}: trigger {trigger!r} produces a list of failure types; "
         f"{problem}. Use 'contains' with the failure type name, e.g. "
         f'{{"trigger": "{trigger}", "operator": "contains", "value": "{value}"}}.'
+    )
+
+
+def in_path_signal_types() -> FrozenSet[str]:
+    """Every failure type a `signal` policy can ever see.
+
+    A signal policy is evaluated in the agent process as the run executes, so
+    its `signal` list comes only from the in-path detectors: TIER1_DETECTORS
+    plus the detectors of any pack (detector_config.py builds exactly that
+    list). Semantic evaluators, the server-only structural detectors and
+    custom detectors all run on the server after the run, so a policy naming
+    one of their types stores fine and never fires. Not cached: packs register
+    at import time and this runs only when a policy is created.
+    """
+    from dunetrace.detectors import TIER1_DETECTORS
+    from dunetrace.packs import PACK_REGISTRY
+
+    names = {d.name for d in TIER1_DETECTORS}
+    for pack in PACK_REGISTRY.values():
+        names.update(d.name for d in pack.detectors)
+    return frozenset(names)
+
+
+def _reject_signal_never_produced(trigger: str, value: Any, where: str) -> None:
+    """Refuse a signal policy naming a type no in-path detector produces.
+
+    The dashboard's Incidents page offered "+ Create policy" for every incident,
+    semantic findings included, and then showed the incident as covered by a
+    policy that could never fire.
+    """
+    if trigger not in LIST_VALUED_TRIGGERS:
+        return
+    if isinstance(value, str):
+        names = [value]
+    elif isinstance(value, (list, tuple)) and all(isinstance(v, str) for v in value):
+        names = list(value)
+    else:
+        return
+    known = in_path_signal_types()
+    unknown = [n for n in names if n not in known]
+    if not unknown:
+        return
+    import difflib
+
+    # Not _closest(): it lowercases for the lower-case trigger names, which
+    # would never match an upper-case failure type.
+    close = difflib.get_close_matches(unknown[0].upper(), sorted(known), n=1, cutoff=0.6)
+    hint = f" Did you mean {close[0]!r}?" if close else ""
+    raise PolicyConfigError(
+        f"Policy{where}: no detector in the agent process produces "
+        f"{', '.join(repr(n) for n in unknown)}, so this signal policy can never "
+        f"fire. Signal policies run in the SDK while the run executes; semantic "
+        f"evaluations, server-only detectors and custom detectors run on the "
+        f"server after it ends.{hint}"
     )
 
 
@@ -544,6 +576,7 @@ def validate_condition(condition: Any, *, policy_name: str = "") -> None:
 
     operator = raw_operator if raw_operator is not None else DEFAULT_OPERATOR
     _reject_list_trigger_operator(trigger, operator, condition.get("value"), where)
+    _reject_signal_never_produced(trigger, condition.get("value"), where)
 
 
 # ── Core data types ───────────────────────────────────────────────────────────
@@ -651,6 +684,28 @@ class Policy:
         # point for every SDK registration path: dt.add_policy(), from_dict() on
         # the remote-fetch path, and direct Policy(...) construction (it is in
         # dunetrace.__all__). PolicyEngine.load() catches both and skips.
+        if self.mode not in VALID_MODES:
+            # A typo here is not cosmetic. mode="dryrun" read as "not dry run"
+            # would arm a policy its author meant only to watch.
+            raise PolicyConfigError(
+                f"Policy {self.name!r}: invalid mode {self.mode!r}. Valid: {sorted(VALID_MODES)}."
+            )
+        if not isinstance(self.action, dict):
+            raise PolicyConfigError(
+                f"Policy {self.name!r}: action must be a dict like "
+                f'{{"type": "stop"}}, got {type(self.action).__name__}.'
+            )
+        action_type = self.action.get("type", LOG_ACTION)
+        if action_type not in VALID_ACTIONS:
+            # Not cosmetic either: nothing executes an unknown action, so a
+            # typo like "stopp" used to register, enforce nothing, and win every
+            # tick, so the real stop policy below it never fired.
+            hint_word = _closest(str(action_type), VALID_ACTIONS)
+            hint = f" Did you mean {hint_word!r}?" if hint_word else ""
+            raise PolicyConfigError(
+                f"Policy {self.name!r}: unknown action type {action_type!r}. "
+                f"Valid: {sorted(VALID_ACTIONS)}.{hint}"
+            )
         validate_condition(self.condition, policy_name=self.name)
         self.match_expr = parse_condition(dict(self.condition), policy_name=self.name)
         # Runs last because it needs the parsed expression (for its field
@@ -856,6 +911,18 @@ def _verify_policy_signature(policy: dict, secret: str) -> bool:
 # ── Engine ────────────────────────────────────────────────────────────────────
 
 
+@dataclass(frozen=True)
+class PolicyDecision:
+    """What one policy evaluation tick asks the run to do. See
+    PolicyEngine.decide()."""
+
+    #: (policy, action) of the highest-priority matching enforcing policy not
+    #: yet fired in this run, or None.
+    enforce: Optional[Tuple["Policy", dict]] = None
+    #: (policy, action) of every matching log policy, in priority order.
+    logs: Tuple[Tuple["Policy", dict], ...] = ()
+
+
 class PolicyEngine(RemoteFetchState):
     """
     Thread-safe policy evaluator. One instance lives on the Dunetrace client
@@ -878,6 +945,11 @@ class PolicyEngine(RemoteFetchState):
         # that replaced every remote policy left each agent in a two-agent
         # process unguarded for a fetch interval at a time, alternating.
         self._remote_by_agent: Dict[str, List[Policy]] = {}
+        #: When each bucket's bundle was fetched (wall clock; a bundle primed
+        #: from the disk cache carries the time it was originally fetched).
+        #: The freshest bucket is authoritative for wildcard policies — see
+        #: _merge_remote().
+        self._remote_loaded_at: Dict[str, float] = {}
         #: Last reported degraded set, so _report_degraded() logs on change
         #: rather than on every 60s refresh.
         self._degraded_signature: Tuple = ()
@@ -899,7 +971,13 @@ class PolicyEngine(RemoteFetchState):
             self._refresh_dry_run_flag()
             self._generation += 1
 
-    def load(self, raw: List[dict], secret: str = "", agent_id: str = "") -> None:
+    def load(
+        self,
+        raw: List[dict],
+        secret: str = "",
+        agent_id: str = "",
+        loaded_at: Optional[float] = None,
+    ) -> None:
         """Replace the remote-sourced policies **for one agent** with a fresh
         list from the API.
 
@@ -912,7 +990,14 @@ class PolicyEngine(RemoteFetchState):
         When ``secret`` is set, each policy's HMAC-SHA256 signature is verified
         before it is loaded. Policies that fail verification are skipped and logged
         as warnings — a tampered or replayed policy never reaches the agent.
+
+        ``loaded_at`` is when the bundle was fetched from the server (default:
+        now). Pass the original fetch time when loading an older copy, such as
+        the on-disk cache, so it cannot override a fresher bundle's wildcard
+        policies.
         """
+        if loaded_at is None:
+            loaded_at = time.time()
         verified = []
         for p in raw:
             if secret:
@@ -923,7 +1008,13 @@ class PolicyEngine(RemoteFetchState):
                         p.get("id"),
                     )
                     continue
-            if not secret:
+            if not secret and (p.get("mode") or DEFAULT_MODE) != DRY_RUN_MODE:
+                # A dry-run policy is exempt: the downgrade exists to stop an
+                # unverified policy from changing what the agent does, and a
+                # dry-run policy changes nothing. Downgrading it anyway rewrote
+                # the action it was meant to preview, so its verdicts said
+                # "would have: log" for a stop policy. It is downgraded like any
+                # other the moment it is promoted and the feed says enforcing.
                 action_type = (p.get("action") or {}).get("type", "log")
                 if action_type in ENFORCING_ACTIONS:
                     # No secret means no way to tell this policy came from the
@@ -978,19 +1069,11 @@ class PolicyEngine(RemoteFetchState):
             local = [p for p in self._policies if p.id is None]
             if agent_id:
                 self._remote_by_agent[agent_id] = verified
+                self._remote_loaded_at[agent_id] = loaded_at
             else:
                 self._remote_by_agent = {"": verified}
-            # Dedupe by policy id: a wildcard policy is returned by every
-            # agent's fetch, and evaluating it twice would double-count.
-            remote: List[Policy] = []
-            seen_ids = set()
-            for bucket in self._remote_by_agent.values():
-                for policy in bucket:
-                    if policy.id is not None and policy.id in seen_ids:
-                        continue
-                    if policy.id is not None:
-                        seen_ids.add(policy.id)
-                    remote.append(policy)
+                self._remote_loaded_at = {"": loaded_at}
+            remote = self._merge_remote()
             self._policies = sorted(local + remote, key=lambda p: p.priority)
             self._refresh_dry_run_flag()
             self._generation += 1
@@ -1002,6 +1085,40 @@ class PolicyEngine(RemoteFetchState):
             len(self._remote_by_agent),
         )
         self._report_degraded()
+
+    def _merge_remote(self) -> List[Policy]:
+        """One list of remote policies out of the per-agent buckets. Caller
+        holds the lock.
+
+        Every agent's fetch returns every enabled wildcard ("*") policy in the
+        org, so the most recently fetched bucket already holds the server's
+        current view of all of them: wildcard policies come from that bucket
+        alone. Merging them from every bucket and keeping whichever copy came
+        first meant an older bucket's copy won. A threshold change or a disable
+        fetched by agent B did not reach B's runs while agent A's bucket still
+        held the old copy, and a deleted policy kept enforcing until A next
+        refreshed, which for an idle agent was never.
+
+        Agent-specific policies only ever arrive in their own agent's bucket.
+        They are still deduped by id, freshest bucket first.
+        """
+        ordered = sorted(
+            self._remote_by_agent,
+            key=lambda k: self._remote_loaded_at.get(k, 0.0),
+            reverse=True,
+        )
+        remote: List[Policy] = []
+        seen_ids = set()
+        for index, key in enumerate(ordered):
+            for policy in self._remote_by_agent[key]:
+                if policy.agent_id == "*" and index > 0:
+                    continue  # superseded by the freshest bucket's view
+                if policy.id is not None:
+                    if policy.id in seen_ids:
+                        continue
+                    seen_ids.add(policy.id)
+                remote.append(policy)
+        return remote
 
     def degraded(self) -> List["Policy"]:
         """Policies running weaker than configured, highest priority first.
@@ -1098,17 +1215,30 @@ class PolicyEngine(RemoteFetchState):
             expr_ok = bool(evaluate(policy.match_expr, context, trace=trace))
         return legacy_ok, trace, (legacy_ok and expr_ok)
 
-    def evaluate(
+    def decide(
         self,
         agent_id: str,
         metrics: Dict[str, Any],
         triggered_already: set,  # policy keys already fired in this run
         context: "Optional[EvaluationContext]" = None,
         observer=None,
-    ) -> Optional[tuple]:
-        """
-        Return (policy, action_dict) for the highest-priority matching policy
-        that hasn't already fired in this run, or None.
+    ) -> "PolicyDecision":
+        """Everything one evaluation tick asks the run to do.
+
+        ``enforce`` is the highest-priority matching enforcing policy that has
+        not already fired in this run, or None. ``logs`` is every matching
+        ``log`` policy, in priority order.
+
+        The two are separate because they do not compete. Priority exists to
+        choose between actions that conflict, and a log policy conflicts with
+        nothing: it re-fires on every tick its condition holds and is never
+        marked fired. When it competed for the single winner slot, a log policy
+        that matched once won every tick after that, so no enforcing policy at
+        or below its priority could ever fire again. That included the
+        customer's own dt.add_policy() stop, masked by a remote policy the
+        engine had downgraded to log for want of a signature.
+
+        A dry-run policy is never in either: it only reaches the observer.
 
         ``context`` (when supplied) carries the field namespaces expression
         conditions evaluate against. In this metric-driven path raw tool ``args``
@@ -1117,44 +1247,77 @@ class PolicyEngine(RemoteFetchState):
 
         ``observer`` (optional) enables evaluation observability: when set, every
         applicable policy is evaluated with a trace and reported via
-        ``observer(policy, trigger_matched, trace, fired)``, and enforcement no
-        longer short-circuits at the first match (so lower-priority policies are
-        still observed). When None (the default, production hot path), behavior
-        and cost are exactly as before — short-circuit at the first match, no
-        traces built.
-
-        Policies with action.type == "log" are returned but also re-evaluatable
-        (they don't get added to triggered_already by the caller).
+        ``observer(policy, trigger_matched, trace, fired)``. When None (the
+        production hot path) no traces are built, and enforcing policies below
+        the winner are not evaluated at all.
         """
         with self._lock:
             snapshot = list(self._policies)
 
-        winner = None
+        enforce: Optional[Tuple[Policy, dict]] = None
+        logs: List[Tuple[Policy, dict]] = []
         for policy in snapshot:
             if not policy.enabled:
                 continue
             if policy.agent_id not in ("*", agent_id):
                 continue
+            # before_tool_call policies are gate-only — they can never fire in
+            # the metric path (no such metric), so observing them here would
+            # emit a misleading "trigger did not match" record every tick.
+            # They're observed at the approval gate (find_approval_policy).
+            if policy.condition.get("trigger") == ARGS_TRIGGER:
+                continue
             already = policy.key in triggered_already
+            is_log = (policy.action or {}).get("type", LOG_ACTION) == LOG_ACTION
             if observer is None:
-                if already:
+                # A dry-run policy needs the observer to record its verdict, and
+                # _policy_observer() always installs one while any is loaded, so
+                # here it can only be a load racing this call: skip it.
+                if already or policy.is_dry_run:
                     continue
+                if not is_log and enforce is not None:
+                    continue  # the winner is decided; nothing below can take it
                 if policy.matches(metrics, context):
-                    return policy, dict(policy.action)
+                    if is_log:
+                        logs.append((policy, dict(policy.action)))
+                    else:
+                        enforce = (policy, dict(policy.action))
                 continue
             # Observed path: evaluate with a trace and report every policy.
-            # before_tool_call policies are gate-only — they can never fire in the
-            # metric path (no such metric), so observing them here would emit a
-            # misleading "trigger did not match" record every tick. They're
-            # observed at the approval gate (find_approval_policy) instead.
-            if policy.condition.get("trigger") == "before_tool_call":
-                continue
             trigger_matched, trace, fired = self._evaluate_traced(policy, metrics, context)
             observer(policy, trigger_matched, trace, fired)
-            if fired and not already and winner is None:
-                winner = (policy, dict(policy.action))
+            # A dry-run policy is evaluated and its verdict recorded (by the
+            # observer), but it never wins. If it could, a matching dry-run
+            # policy would take the tick from a lower-priority enforcing one,
+            # so previewing a policy would change what is enforced.
+            if not fired or already or policy.is_dry_run:
+                continue
+            if is_log:
+                logs.append((policy, dict(policy.action)))
+            elif enforce is None:
+                enforce = (policy, dict(policy.action))
 
-        return winner
+        return PolicyDecision(enforce=enforce, logs=tuple(logs))
+
+    def evaluate(
+        self,
+        agent_id: str,
+        metrics: Dict[str, Any],
+        triggered_already: set,  # policy keys already fired in this run
+        context: "Optional[EvaluationContext]" = None,
+        observer=None,
+    ) -> Optional[tuple]:
+        """The single policy that matters most this tick: the enforcing winner
+        if one matches, else the highest-priority matching log policy, else
+        None. Returned as ``(policy, action_dict)``.
+
+        A convenience over decide(), which RunContext uses so that every
+        matching log policy fires as well. See decide() for the semantics.
+        """
+        decision = self.decide(agent_id, metrics, triggered_already, context, observer)
+        if decision.enforce is not None:
+            return decision.enforce
+        return decision.logs[0] if decision.logs else None
 
     def find_approval_policy(
         self,
@@ -1163,8 +1326,9 @@ class PolicyEngine(RemoteFetchState):
         context: "Optional[EvaluationContext]" = None,
         observer=None,
     ) -> Optional["Policy"]:
-        """Return the highest-priority enabled require_approval policy whose
-        before_tool_call condition matches this tool name, or None.
+        """Return the highest-priority enabled, enforcing require_approval
+        policy whose before_tool_call condition matches this tool name, or None.
+        A dry-run one is reported to the observer and never returned.
 
         Deliberately NOT deduplicated against triggered_already like evaluate()
         is — approval is a per-call gate: every invocation of a guarded tool
@@ -1192,11 +1356,15 @@ class PolicyEngine(RemoteFetchState):
             if policy.action.get("type") != "require_approval":
                 continue
             if observer is None:
+                if policy.is_dry_run:
+                    continue  # see evaluate(): needs the observer, never gates
                 if policy.matches(metrics, context):
                     return policy
                 continue
             trigger_matched, trace, fired = self._evaluate_traced(policy, metrics, context)
             observer(policy, trigger_matched, trace, fired)
-            if fired and winner is None:
+            # Recorded, never returned: a dry-run require_approval that won
+            # here would block the tool call on a real approval.
+            if fired and winner is None and not policy.is_dry_run:
                 winner = policy
         return winner

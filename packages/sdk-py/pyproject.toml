@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dunetrace"
-version = "0.6.0"
+version = "0.6.1"
 description = "The runtime reliability layer for AI agents."
 readme = "README.md"
 license = {text = "Apache-2.0"}
@@ -32,6 +32,9 @@ openai-agents = ["openai-agents>=0.1,<1.0"]
 # v2 only. v2.0 moved every module under mistralai.client and dropped the
 # top-level __init__.py, so the v1 import paths the patcher targets don't exist.
 mistral = ["mistralai>=2.0"]
+# Adds a per-call timeout to policy `matches` conditions. Optional: patterns
+# that backtrack catastrophically are refused at parse time either way.
+regex = ["regex"]
 otel = [
     "opentelemetry-api>=1.28.0",
     "opentelemetry-sdk>=1.28.0",
@@ -46,11 +49,9 @@ dev = [
     "pytest-timeout",
     "mypy",
     "ruff",
-    # Test-only (not a runtime dependency — the core SDK stays stdlib-only). The
-    # policy evaluator's ReDoS timeout uses `regex` when present and degrades to
-    # stdlib `re` (no timeout) otherwise; the test env installs it so the
-    # timeout-protected path is actually exercised instead of hanging on the
-    # catastrophic-backtracking test pattern.
+    # Not a runtime dependency (the core SDK stays stdlib-only; see the
+    # `regex` extra). The test env installs it so the timeout path is exercised
+    # as well as the stdlib one.
     "regex",
 ]
 

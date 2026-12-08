@@ -667,8 +667,10 @@ class HttpBatchingEmitter(BatchingEmitter):
         if not result.unreachable:
             return ""
         return (
-            f"\n  DuneTrace backend not reachable at {self._ingest_url} — is it running?"
-            "\n  Start it with: docker compose up -d"
+            f"\n  Dunetrace backend not reachable at {self._ingest_url} — is it running?"
+            "\n  To start one locally (needs Docker):"
+            "\n    git clone https://github.com/dunetrace/dunetrace && cd dunetrace"
+            "\n    docker compose -f docker-compose.ghcr.yml up -d"
         )
 
 

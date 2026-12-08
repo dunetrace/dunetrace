@@ -25,6 +25,25 @@ def _run(
 
 
 class TestOffTopicDriftEvaluator(unittest.TestCase):
+    def test_steps_are_fixed_and_exclude_accuracy_and_completeness(self):
+        """Generated steps let correctness back in: the judge called a wrong
+        answer on-topic and the right task, then failed it for its facts,
+        and failed a partial attempt at the right task for being partial."""
+        fake = MagicMock(success=True, score=1.0, reason="", input_tokens=1, output_tokens=1)
+        captured = {}
+
+        def capture(*args, **kwargs):
+            captured.update(kwargs)
+            return fake
+
+        with patch("semantic_svc.evaluators.off_topic_drift.GEval", side_effect=capture):
+            self._build().evaluate(_run())
+        steps = captured.get("evaluation_steps") or []
+        self.assertTrue(steps)
+        self.assertTrue(any("wrong facts" in step for step in steps))
+        self.assertTrue(any("incomplete" in step for step in steps))
+        self.assertTrue(captured.get("rubric"))
+
     def _build(self):
         with patch("semantic_svc.evaluators.off_topic_drift.build_deepeval_model"):
             return OffTopicDriftEvaluator(provider="openai", model_name="gpt-4o-mini")
@@ -71,27 +90,9 @@ class TestOffTopicDriftEvaluator(unittest.TestCase):
         self.assertAlmostEqual(result.cost_usd, 0.75)
         self.assertNotEqual(result.cost_usd, 999.0)
 
-    def test_no_tools_param_when_no_tools(self):
-        # With no tools, TOOLS_CALLED must be absent from evaluation_params
-        # (GEval rejects it otherwise).
-        fake = MagicMock(success=True, score=1.0, reason="", input_tokens=10, output_tokens=5)
-        captured = {}
-
-        def capture(*args, **kwargs):
-            captured.update(kwargs)
-            return fake
-
-        with (
-            patch("semantic_svc.evaluators.off_topic_drift.GEval", side_effect=capture),
-            patch("semantic_svc.evaluators.off_topic_drift.build_deepeval_model"),
-        ):
-            OffTopicDriftEvaluator(provider="openai", model_name="gpt-4o-mini").evaluate(_run())
-
-        from deepeval.test_case import SingleTurnParams
-
-        self.assertNotIn(SingleTurnParams.TOOLS_CALLED, captured["evaluation_params"])
-
-    def test_tools_param_present_when_tools_given(self):
+    def test_tools_are_never_sent_to_the_judge(self):
+        """Tool calls turned a topic check into a completion check: a search
+        that never booked was scored as leaving the topic of booking."""
         fake = MagicMock(success=True, score=1.0, reason="", input_tokens=10, output_tokens=5)
         captured = {}
 
@@ -108,7 +109,10 @@ class TestOffTopicDriftEvaluator(unittest.TestCase):
 
         from deepeval.test_case import SingleTurnParams
 
-        self.assertIn(SingleTurnParams.TOOLS_CALLED, captured["evaluation_params"])
+        self.assertEqual(
+            captured["evaluation_params"],
+            [SingleTurnParams.INPUT, SingleTurnParams.ACTUAL_OUTPUT],
+        )
 
 
 if __name__ == "__main__":

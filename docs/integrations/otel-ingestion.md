@@ -35,7 +35,7 @@ spans into Dunetrace calls locally, no separate endpoint.
 from dunetrace import Dunetrace
 from dunetrace.integrations.otel_receiver import DunetraceOTelReceiver
 
-dt = Dunetrace(api_key="dt_...")
+dt = Dunetrace(endpoint="http://localhost:8001")   # or set DUNETRACE_ENDPOINT
 DunetraceOTelReceiver.attach(provider, dt, agent_id="my-agent")
 ```
 

@@ -142,9 +142,17 @@ class TestAuth:
         )
         assert seen == ["from-header"]
 
-    async def test_no_key_at_all_is_rejected(self, client):
+    async def test_no_key_at_all_is_rejected(self, client, monkeypatch):
+        monkeypatch.setattr("ingest_svc.config.settings.AUTH_MODE", "prod")
         r = await client.get("/v1/detector-config", params={"agent_id": "agent-xyz"})
         assert r.status_code == 401
+
+    async def test_no_key_is_served_in_dev_mode(self, client, monkeypatch):
+        # Same contract as /v1/ingest: a dev-mode backend serves a keyless SDK,
+        # or the quickstart's in-path detectors never get detectors.yml.
+        monkeypatch.setattr("ingest_svc.config.settings.AUTH_MODE", "dev")
+        r = await client.get("/v1/detector-config", params={"agent_id": "agent-xyz"})
+        assert r.status_code == 200, r.text
 
     async def test_invalid_key_is_rejected(self, client, monkeypatch):
         monkeypatch.setattr(

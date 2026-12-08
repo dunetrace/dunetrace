@@ -1163,6 +1163,8 @@ def list_policies(agent_id: str = "") -> str:
             threshold = "<expr>"
         act_type = action.get("type", "—")[:18]
         enabled = "enabled" if p.get("enabled", True) else "disabled"
+        if p.get("mode") == "dry_run":
+            enabled += ", dry run"
         name = (p.get("name") or "—")[:25]
         p_agent = (p.get("agent_id") or "*")[:15]
 
@@ -1174,7 +1176,9 @@ def list_policies(agent_id: str = "") -> str:
 
 
 @writing_tool()
-def create_policy(name: str, agent_id: str, condition: str, action: str) -> str:
+def create_policy(
+    name: str, agent_id: str, condition: str, action: str, mode: str = "enforcing"
+) -> str:
     """
     Create a runtime policy that fires mid-run when its condition is met.
 
@@ -1199,6 +1203,10 @@ def create_policy(name: str, agent_id: str, condition: str, action: str) -> str:
                      '{"type": "switch_model", "params": {"model": "gpt-4o-mini"}}'
                      '{"type": "inject_prompt", "params": {"prompt": "Stop looping."}}'
                      '{"type": "log"}'
+        mode:      'enforcing' (default) or 'dry_run'. A dry-run policy evaluates
+                   and records what it would have done, and executes nothing.
+                   Use it to see how often a new policy would fire before arming
+                   it; promote it later from the dashboard's Policies page.
     """
     try:
         cond_parsed = json.loads(condition)
@@ -1214,6 +1222,7 @@ def create_policy(name: str, agent_id: str, condition: str, action: str) -> str:
                 "agent_id": agent_id,
                 "condition": cond_parsed,
                 "action": act_parsed,
+                "mode": mode,
             },
         )
     except Exception as exc:
@@ -1221,18 +1230,25 @@ def create_policy(name: str, agent_id: str, condition: str, action: str) -> str:
 
     policy_id = result.get("id", "—")
     enabled = "enabled" if result.get("enabled", True) else "disabled"
+    stored_mode = result.get("mode", mode)
 
     lines = [
         f"Policy created: {name}  (id: {policy_id})",
         "",
         f"  Name:       {result.get('name', name)}",
         f"  Agent:      {result.get('agent_id', agent_id)}",
-        f"  Condition:  metric={cond_parsed.get('metric', '?')}  "
+        f"  Condition:  trigger={cond_parsed.get('trigger', '?')}  "
         f"operator={cond_parsed.get('operator', '?')}  "
-        f"threshold={cond_parsed.get('threshold', '?')}",
+        f"value={cond_parsed.get('value', '?')}",
         f"  Action:     {act_parsed.get('type', '?')}",
+        f"  Mode:       {stored_mode}",
         f"  Status:     {enabled}",
     ]
+    if stored_mode == "dry_run":
+        lines.append(
+            "\n  Records what it would have done and executes nothing. See how often it\n"
+            "  would fire on the dashboard's Policies page, then promote it to enforcing."
+        )
     return "\n".join(lines)
 
 
@@ -2194,7 +2210,7 @@ _GUIDES: dict[str, str] = {
         ```python
         from dunetrace import Dunetrace
 
-        dt = Dunetrace()
+        dt = Dunetrace(endpoint="http://localhost:8001")  # or set DUNETRACE_ENDPOINT
 
         @dt.tool                          # wraps the function; emits tool.called + tool.responded
         def web_search(query: str) -> list:
@@ -2233,7 +2249,7 @@ _GUIDES: dict[str, str] = {
         ```typescript
         import { Dunetrace } from "dunetrace";
 
-        const dt = new Dunetrace();
+        const dt = new Dunetrace({ endpoint: "http://localhost:8001" });  // or set DUNETRACE_ENDPOINT
         const search = dt.tool(webSearch);          // emits tool.called + tool.responded
 
         await dt.run("my-agent", {}, async () => {
@@ -2480,7 +2496,7 @@ _GUIDES: dict[str, str] = {
         from dunetrace import Dunetrace
         from dunetrace.integrations.otel_receiver import DunetraceOTelReceiver
 
-        dt = Dunetrace(api_key="dt_live_...")
+        dt = Dunetrace(endpoint="http://localhost:8001")  # or set DUNETRACE_ENDPOINT
         provider = TracerProvider()          # your existing pipeline, unchanged
         DunetraceOTelReceiver.attach(provider, dt, agent_id="my-agent")
         ```

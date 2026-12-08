@@ -133,6 +133,7 @@ describe("overlapping streams get their own responses", () => {
     const original = InterleavedCompletions.prototype.create;
     try {
       const dt = new Dunetrace({
+        endpoint: "http://localhost:8001",
         exporter: { handle: (e: AgentEvent) => { captured.push(e); } },
       });
       autoInstrument({ openai: InterleavedOpenAI, targets: ["openai"] });
@@ -176,6 +177,7 @@ describe("overlapping streams get their own responses", () => {
     const original = InterleavedCompletions.prototype.create;
     try {
       const dt = new Dunetrace({
+        endpoint: "http://localhost:8001",
         exporter: { handle: (e: AgentEvent) => { captured.push(e); } },
       });
       autoInstrument({ openai: InterleavedOpenAI, targets: ["openai"] });

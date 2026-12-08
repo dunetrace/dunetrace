@@ -25,7 +25,7 @@ pip install dunetrace smolagents
 from smolagents import CodeAgent, DuckDuckGoSearchTool, InferenceClientModel
 from dunetrace import Dunetrace
 
-dt = Dunetrace()   # local dev, no API key needed
+dt = Dunetrace(endpoint="http://localhost:8001")   # local stack, no API key needed
 active_run = None
 
 def dunetrace_callback(step_log, agent=None, **kwargs):

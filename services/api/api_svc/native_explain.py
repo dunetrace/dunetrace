@@ -80,6 +80,33 @@ def _select_events_for_prompt(events: List[dict], focus_steps: set) -> List[dict
     return head + window
 
 
+# Payload keys shown to the model, per event, in this order. This used to be
+# six keys (tool_name, model, input_text, args, output, error), so retrieval
+# content, result counts, finish reasons and tool success never reached the
+# prompt. On a real hallucination run the analysis then reported that the
+# retrieval step's "response content is not shown in the events" and built its
+# diagnosis on that, while the event log beside it showed the passage the
+# answer contradicted.
+_PROMPT_PAYLOAD_KEYS = (
+    "tool_name",
+    "model",
+    "input_text",
+    "args",
+    "success",
+    "output",
+    "error",
+    "finish_reason",
+    "index_name",
+    "query",
+    "result_count",
+    "top_score",
+    "content",
+    "key",
+    "value",
+    "exit_reason",
+)
+
+
 def _format_events(
     events: List[dict],
     first_step: int,
@@ -116,7 +143,7 @@ def _format_events(
         limit = _INPUT_LIMIT_FOCUS if is_focus else _INPUT_LIMIT_OTHER
 
         lines.append(f"  [step {step}] {event_type}")
-        for key in ("tool_name", "model", "input_text", "args", "output", "error"):
+        for key in _PROMPT_PAYLOAD_KEYS:
             value = payload.get(key)
             if value is None:
                 continue

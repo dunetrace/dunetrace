@@ -139,7 +139,7 @@ Dunetrace ships a webhook adapter instead of a long-lived run.
 from dunetrace import Dunetrace
 from dunetrace.integrations.vapi import DunetraceVapiAdapter
 
-dt = Dunetrace()
+dt = Dunetrace(endpoint="http://localhost:8001")
 adapter = DunetraceVapiAdapter(dt, agent_id="support-line", model="gpt-4o")
 
 @app.post("/vapi/webhook")           # your server URL, registered with Vapi

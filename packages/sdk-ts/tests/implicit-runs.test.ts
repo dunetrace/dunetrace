@@ -7,7 +7,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { Dunetrace, getCurrentRun, resolveRun, openEntryRun, parseDsn, dsnHost } from "../src/index.js";
+import { Dunetrace, MissingEndpointError, getCurrentRun, resolveRun, openEntryRun, parseDsn, dsnHost } from "../src/index.js";
 import { setRunOpener, runStorage } from "../src/context.js";
 import { wrapOpenAIClient, _resetAutoInstrumentState } from "../src/auto.js";
 import { wrapGenerateText, wrapStreamText } from "../src/integrations/vercel-ai.js";
@@ -86,9 +86,22 @@ describe("DSN", () => {
     await a.shutdown(); await b.shutdown();
   });
 
-  it("ignores a malformed DSN and keeps the defaults", async () => {
+  it("a malformed DSN alone throws and says why, without echoing the DSN", () => {
+    // No silent fallback: the DSN left no endpoint, so there is none.
+    const err = (() => {
+      try { new Dunetrace({ flushOnExit: false, dsn: "https://dt_secret@" }); }
+      catch (e) { return e; }
+      return null;
+    })();
+    expect(err).toBeInstanceOf(MissingEndpointError);
+    expect((err as Error).message).toContain("DUNETRACE_DSN was set but could not be used");
+    expect((err as Error).message).not.toContain("dt_secret");
+  });
+
+  it("a malformed DSN is ignored when an endpoint is set", async () => {
+    process.env.DUNETRACE_ENDPOINT = "http://localhost:9002";
     const dt = new Dunetrace({ emitter: new NoopBatchEmitter(), flushOnExit: false, dsn: "https://ingest.example.com" });
-    expect((dt as unknown as { _ingestUrl: string })._ingestUrl).toBe("http://localhost:8001/v1/ingest");
+    expect((dt as unknown as { _ingestUrl: string })._ingestUrl).toBe("http://localhost:9002/v1/ingest");
     await dt.shutdown();
   });
 });

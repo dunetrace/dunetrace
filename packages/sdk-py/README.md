@@ -10,9 +10,29 @@ Zero external dependencies.
 pip install dunetrace                    # core SDK
 pip install 'dunetrace[langchain]'       # + LangChain / LangGraph
 pip install 'dunetrace[otel]'            # + OpenTelemetry exporter
+pip install 'dunetrace[regex]'           # + per-match timeout for policy `matches` patterns
 ```
 
 ## Quickstart
+
+**1. Start a backend.** The SDK is the client; events go to a Dunetrace
+backend you run. The compose file lives in the repo, not in this package, so
+start from a clone (needs Docker; the first start pulls the images):
+
+```bash
+git clone https://github.com/dunetrace/dunetrace && cd dunetrace
+docker compose -f docker-compose.ghcr.yml up -d
+curl -s localhost:8001/ready    # ready once this prints "status":"ok"
+```
+
+Dashboard → `http://localhost:3000` · Ingest → `http://localhost:8001`
+
+**2. Point the SDK at it**, with `endpoint="http://localhost:8001"` as below or
+`export DUNETRACE_ENDPOINT=http://localhost:8001`. There is no default
+endpoint: `Dunetrace()` with neither raises `MissingEndpointError`, naming the
+fix, instead of quietly sending events nowhere.
+
+**3. Instrument your agent.**
 
 **LangChain / LangGraph**
 
@@ -20,7 +40,7 @@ pip install 'dunetrace[otel]'            # + OpenTelemetry exporter
 from dunetrace import Dunetrace
 from dunetrace.integrations.langchain import DunetraceCallbackHandler
 
-dt = Dunetrace()
+dt = Dunetrace(endpoint="http://localhost:8001")
 callback = DunetraceCallbackHandler(dt, agent_id="my-agent")
 
 result = agent.invoke(input, config={"callbacks": [callback]})
@@ -32,7 +52,7 @@ dt.shutdown()
 ```python
 from dunetrace import Dunetrace
 
-dt = Dunetrace()
+dt = Dunetrace(endpoint="http://localhost:8001")
 
 @dt.tool                                  # auto-emits tool.called / tool.responded
 def web_search(query: str) -> list: ...   # args are redacted + capped, then transmitted
@@ -138,15 +158,6 @@ never blocked by its own redaction code. Policy evaluation still sees the raw
 args (a policy gating on `args.amount` needs the real value); only what is
 shipped and what in-path detectors read is redacted.
 
-## Backend
-
-```bash
-git clone https://github.com/dunetrace/dunetrace
-cd dunetrace && cp .env.example .env && docker compose up -d
-```
-
-Dashboard → `http://localhost:3000` · Ingest → `http://localhost:8001`
-
 ## Deploy markers
 
 Annotate the detector timeline with release boundaries so you can correlate failure spikes with deploys:
@@ -167,7 +178,7 @@ Runtime guardrails that fire mid-run — before a failure propagates. Define con
 ```python
 from dunetrace import Dunetrace
 
-dt = Dunetrace()
+dt = Dunetrace(endpoint="http://localhost:8001")
 
 # Stop the run if tool call count exceeds 5
 dt.add_policy(

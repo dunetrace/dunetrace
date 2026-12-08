@@ -12,6 +12,7 @@ import json
 import logging
 from typing import Any, Dict, List, Union
 
+from dunetrace.finish_reasons import is_truncated
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
@@ -92,7 +93,9 @@ def _apply_modifications(events: list[dict], mods: list) -> list[dict]:
             for e in events:
                 if e["event_type"] == "llm.responded":
                     p = e.get("payload") or {}
-                    if p.get("finish_reason") == "length":
+                    # Any provider's truncation, or the repair leaves an
+                    # Anthropic run's max_tokens calls standing.
+                    if is_truncated(p.get("finish_reason")):
                         p["finish_reason"] = "stop"
 
         elif mod_type == "fix_tool_failures":

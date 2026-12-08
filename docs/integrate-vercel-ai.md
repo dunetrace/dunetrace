@@ -28,7 +28,7 @@ import { Dunetrace, wrapGenerateText } from "dunetrace";
 import { generateText } from "ai";
 import { openai } from "@ai-sdk/openai";
 
-const dt = new Dunetrace();   // local dev, no API key needed
+const dt = new Dunetrace({ endpoint: "http://localhost:8001" });   // local stack, no API key needed
 const instrumentedGenerateText = wrapGenerateText(generateText);   // patch once, at startup
 
 await dt.run("my-agent", { model: "gpt-4o" }, async (run) => {

@@ -122,6 +122,99 @@ class TestSyncApprovalTimeout(unittest.TestCase):
         self.assertNotIn(EventType.APPROVAL_TIMEOUT, _event_types(run))
 
 
+class TestTimeoutFailsClosedWithApprovalDenied(unittest.TestCase):
+    """The agent's own key is ingest-only. Its timeout write used to go to
+    /decision, which needs the approve scope, so outside AUTH_MODE=dev it 403'd
+    and a urllib HTTPError escaped the gate. Callers following the docs catch
+    ApprovalDenied, so the run crashed instead of handling the denial."""
+
+    def _client_timing_out(self, decide_side_effect):
+        c = _make_client()
+        c._create_approval_request = MagicMock(return_value={"id": 66})
+        c._get_approval = MagicMock(return_value={"status": "pending"})
+        c._decide_approval = MagicMock(side_effect=decide_side_effect)
+        return c
+
+    def test_timeout_write_failure_still_raises_approval_denied(self):
+        import urllib.error
+
+        forbidden = urllib.error.HTTPError("http://x", 403, "Forbidden", {}, None)
+        c = self._client_timing_out(forbidden)
+        run, cm = _run(c)
+        with self.assertRaises(ApprovalDenied) as ctx:
+            run.request_approval("wire_money", timeout_s=0)
+        cm.__exit__(None, None, None)
+        c.shutdown(timeout=2)
+        self.assertEqual(ctx.exception.status, "timeout")
+        self.assertIn(EventType.APPROVAL_TIMEOUT, _event_types(run))
+
+    def test_async_timeout_write_failure_still_raises_approval_denied(self):
+        c = self._client_timing_out(OSError("connection reset"))
+        run, cm = _run(c)
+        with self.assertRaises(ApprovalDenied):
+            asyncio.run(run.arequest_approval("wire_money", timeout_s=0))
+        cm.__exit__(None, None, None)
+        c.shutdown(timeout=2)
+
+    def test_poll_failure_keeps_waiting_then_times_out(self):
+        c = _make_client()
+        c._create_approval_request = MagicMock(return_value={"id": 77})
+        c._get_approval = MagicMock(side_effect=OSError("network down"))
+        c._decide_approval = MagicMock(return_value={"id": 77, "status": "timeout"})
+        run, cm = _run(c)
+        with self.assertRaises(ApprovalDenied) as ctx:
+            run.request_approval("wire_money", timeout_s=0)
+        cm.__exit__(None, None, None)
+        c.shutdown(timeout=2)
+        self.assertEqual(ctx.exception.status, "timeout")
+
+    def test_unreadable_reread_after_409_fails_closed(self):
+        c = _make_client()
+        c._create_approval_request = MagicMock(return_value={"id": 88})
+        c._get_approval = MagicMock(side_effect=[{"status": "pending"}, OSError("blip")])
+        c._decide_approval = MagicMock(return_value=None)  # 409
+        run, cm = _run(c)
+        with self.assertRaises(ApprovalDenied) as ctx:
+            run.request_approval("wire_money", timeout_s=0)
+        cm.__exit__(None, None, None)
+        c.shutdown(timeout=2)
+        self.assertEqual(ctx.exception.status, "timeout")
+
+    def test_timeout_goes_to_the_ingest_callable_route(self):
+        import json as _json
+
+        c = _make_client()
+        seen = {}
+
+        class _Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                return _json.dumps({"id": 5, "status": "timeout"}).encode()
+
+        def _urlopen(req, timeout=None):
+            seen["url"] = req.full_url
+            seen["method"] = req.get_method()
+            return _Resp()
+
+        with unittest.mock.patch("urllib.request.urlopen", _urlopen):
+            row = c._decide_approval(5, "timeout")
+        c.shutdown(timeout=2)
+        self.assertEqual(row["status"], "timeout")
+        self.assertEqual(seen["url"], "http://localhost:8002/v1/approvals/5/timeout")
+        self.assertEqual(seen["method"], "POST")
+
+    def test_the_sdk_never_records_a_grant(self):
+        c = _make_client()
+        with self.assertRaises(ValueError):
+            c._decide_approval(5, "granted")
+        c.shutdown(timeout=2)
+
+
 class TestAsyncApproval(unittest.TestCase):
     def test_async_granted(self):
         c = _make_client()

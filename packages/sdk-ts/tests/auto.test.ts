@@ -102,6 +102,7 @@ function newClient(): Dunetrace {
   // `exporter` is a synchronous per-event sink, so events are observable without
   // waiting on the batch flush.
   return new Dunetrace({
+    endpoint: "http://localhost:8001",
     exporter: { handle: (event: AgentEvent) => { captured.push(event); } },
   });
 }
@@ -268,6 +269,7 @@ describe("autoInstrument — emitted events", () => {
       captured.length = 0;
       setRunOpener(null);
       new Dunetrace({
+        endpoint: "http://localhost:8001",
         exporter: { handle: (event: AgentEvent) => { captured.push(event); } },
         implicitRuns: false,
       });

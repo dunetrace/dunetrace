@@ -12,10 +12,29 @@ npm install dunetrace
 
 ## Quickstart
 
+**1. Start a backend.** The SDK is the client; events go to a Dunetrace
+backend you run. The compose file lives in the repo, not in this package, so
+start from a clone (needs Docker; the first start pulls the images):
+
+```bash
+git clone https://github.com/dunetrace/dunetrace && cd dunetrace
+docker compose -f docker-compose.ghcr.yml up -d
+curl -s localhost:8001/ready    # ready once this prints "status":"ok"
+```
+
+Dashboard → `http://localhost:3000` · Ingest → `http://localhost:8001`
+
+**2. Point the SDK at it**, with `{ endpoint: "http://localhost:8001" }` as below or
+`export DUNETRACE_ENDPOINT=http://localhost:8001`. There is no default
+endpoint: `new Dunetrace()` with neither throws `MissingEndpointError`, naming the
+fix, instead of quietly sending events nowhere.
+
+**3. Instrument your agent.**
+
 ```typescript
 import { Dunetrace } from "dunetrace";
 
-const dt = new Dunetrace();  // default: http://localhost:8001
+const dt = new Dunetrace({ endpoint: "http://localhost:8001" });
 
 await dt.run("my-agent", { model: "gpt-4o", tools: ["web_search"] }, async (run) => {
 
@@ -158,7 +177,7 @@ Wrap `generateText` / `streamText` from the `ai` package — LLM steps and tool 
 import { Dunetrace, wrapGenerateText } from "dunetrace";
 import { generateText } from "ai";
 
-const dt = new Dunetrace();
+const dt = new Dunetrace({ endpoint: "http://localhost:8001" });
 const instrumentedGenerateText = wrapGenerateText(generateText);
 
 await dt.run("my-agent", { userInput: prompt, model: "gpt-4o" }, async (run) => {
@@ -223,7 +242,7 @@ are listed in [docs/integrations/opentelemetry.md](../../docs/integrations/opent
 
 | Option | Default | Description |
 |---|---|---|
-| `endpoint` | `http://localhost:8001` | Ingest service URL |
+| `endpoint` | env `DUNETRACE_ENDPOINT`, then the DSN's | Ingest service URL, e.g. `http://localhost:8001`. No default: with none set (and no `emitter`) the constructor throws `MissingEndpointError` |
 | `apiKey` | `""` | API key (required for production) |
 | `flushIntervalMs` | `200` | Background buffer drain interval (ms) |
 | `emitAsJson` | `false` | Loki NDJSON mode |
@@ -278,10 +297,10 @@ By default, a batch that fails to ship (backend down, network error) is dropped 
 import { Dunetrace, DurableRetryEmitter, HttpBatchEmitter } from "dunetrace";
 
 const dt = new Dunetrace({
-  endpoint: "https://ingest.dunetrace.com",
+  endpoint: "https://ingest.example.com",
   apiKey:   "dt_live_...",
   emitter:  new DurableRetryEmitter(
-    new HttpBatchEmitter("https://ingest.dunetrace.com", "dt_live_...")
+    new HttpBatchEmitter("https://ingest.example.com", "dt_live_...")
   ),
 });
 ```
@@ -330,15 +349,6 @@ Node.js only — there is no browser build of this SDK today (`engines.node >= 2
 → [docs/detectors.md](https://github.com/dunetrace/dunetrace/blob/main/docs/detectors.md) for the full list of 37 detectors
 
 You can also define **custom detectors** in plain English from the dashboard or API. They run in shadow mode on every run and accumulate results before any alert fires. → [Custom detectors](https://github.com/dunetrace/dunetrace/blob/main/docs/detectors.md#custom-detectors)
-
-## Backend
-
-```bash
-git clone https://github.com/dunetrace/dunetrace
-cd dunetrace && cp .env.example .env && docker compose up -d
-```
-
-Dashboard → `http://localhost:3000` · Ingest → `http://localhost:8001`
 
 ## Tests
 

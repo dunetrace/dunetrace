@@ -1,4 +1,4 @@
-from dunetrace.client import Dunetrace, DunetraceClient
+from dunetrace.client import Dunetrace, DunetraceClient, MissingEndpointError
 from dunetrace.context import get_current_run
 from dunetrace.emitters import (
     BatchingEmitter,
@@ -37,6 +37,7 @@ except PackageNotFoundError:
 __all__ = [
     "Dunetrace",
     "DunetraceClient",  # backwards-compatible alias
+    "MissingEndpointError",
     "get_current_run",
     "DunetraceASGIMiddleware",
     "DunetraceWSGIMiddleware",

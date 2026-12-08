@@ -40,6 +40,13 @@ class Settings:
     AUTH_MODE: str = os.getenv("AUTH_MODE", "prod")
     POLL_INTERVAL: float = float(os.getenv("POLL_INTERVAL", "15"))
     BATCH_SIZE: int = int(os.getenv("BATCH_SIZE", "100"))
+    # How long a completed run waits for the detector before it is evaluated
+    # anyway. A run is normally picked up as soon as the detector has processed
+    # it, because sampling reads its structural signals ("100% of runs where a
+    # structural signal fired"); reading them first sampled a failing run at
+    # the 5% baseline whenever this worker's poll beat the detector's. The
+    # fallback keeps evaluation going if the detector is down or backlogged.
+    STRUCTURAL_WAIT_SECS: float = float(os.getenv("SEMANTIC_STRUCTURAL_WAIT_SECS", "600"))
 
     # Build identity for dunetrace_build_info{service="semantic",version=...}.
     # Same resolution as ingest_svc/api_svc: APP_VERSION, else GIT_COMMIT, else "dev".

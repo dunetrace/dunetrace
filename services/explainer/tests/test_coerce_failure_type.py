@@ -144,5 +144,94 @@ class TestCoercedSignalExplainsProperly(unittest.TestCase):
         self.assertIn("search", exp.what)
 
 
+class TestFallbackEvidenceIsReadable(unittest.TestCase):
+    """evidence_summary used to be str(evidence), a Python dict repr shown
+    verbatim on the dashboard, in Slack alerts and to the MCP server."""
+
+    def _explain(self, raw, evidence):
+        ft, ev = coerce_failure_type(raw, evidence)
+        return explain(
+            FailureSignal(
+                failure_type=ft,
+                severity=Severity.HIGH,
+                run_id="r1",
+                agent_id="a1",
+                agent_version="v1",
+                step_index=0,
+                confidence=0.9,
+                evidence=ev,
+                detected_at=0.0,
+            )
+        )
+
+    def test_semantic_finding_shows_its_reasoning(self):
+        exp = self._explain(
+            "HALLUCINATION",
+            {
+                "reasoning": "Completion year is 1925; the source says 1889.",
+                "prompt_tokens": 952,
+                "completion_tokens": 318,
+                "cost_usd": 0.0025,
+            },
+        )
+        self.assertEqual(exp.evidence_summary, "Completion year is 1925; the source says 1889.")
+        self.assertIn("evaluator", exp.what)
+        self.assertNotIn("step", exp.what)
+
+    def test_other_evidence_is_listed_without_python_repr(self):
+        exp = self._explain(
+            "CUSTOM_LATE_TOOLS",
+            {"detector_name": "CUSTOM_LATE_TOOLS", "values": {"tool_call_count": 6}},
+        )
+        self.assertEqual(
+            exp.evidence_summary,
+            'detector name: CUSTOM_LATE_TOOLS; values: {"tool_call_count": 6}',
+        )
+        for leaked in ("{'", "raw_failure_type", "raw failure type"):
+            self.assertNotIn(leaked, exp.evidence_summary)
+
+    def test_long_values_are_cut(self):
+        exp = self._explain("CUSTOM_X", {"excerpt": "x" * 1000})
+        self.assertLess(len(exp.evidence_summary), 230)
+
+    def test_empty_evidence_says_so(self):
+        exp = self._explain("CUSTOM_X", {})
+        self.assertEqual(exp.evidence_summary, "No evidence was recorded with this signal.")
+
+
+class TestFallbackLogLevel(unittest.TestCase):
+    """The CUSTOM fallback is the intended renderer for every open-set type, so
+    it must not WARN on each read; a built-in type without a template must."""
+
+    def _signal(self, ft, evidence=None):
+        return FailureSignal(
+            failure_type=ft,
+            severity=Severity.HIGH,
+            run_id="r1",
+            agent_id="a1",
+            agent_version="v1",
+            step_index=0,
+            confidence=0.9,
+            evidence=evidence or {},
+            detected_at=0.0,
+        )
+
+    def test_open_set_type_does_not_warn(self):
+        ft, ev = coerce_failure_type("HALLUCINATION", {"reasoning": "x"})
+        with self.assertNoLogs("dunetrace.explainer", level="WARNING"):
+            explain(self._signal(ft, ev))
+
+    def test_built_in_type_without_a_template_still_warns(self):
+        from unittest.mock import patch
+
+        from explainer_svc import explainer as explainer_module
+
+        templates = dict(explainer_module.TEMPLATES)
+        templates.pop(FailureType.TOOL_LOOP, None)
+        with patch.object(explainer_module, "TEMPLATES", templates):
+            with self.assertLogs("dunetrace.explainer", level="WARNING"):
+                explain(self._signal(FailureType.TOOL_LOOP))
+
+
 if __name__ == "__main__":
     unittest.main()

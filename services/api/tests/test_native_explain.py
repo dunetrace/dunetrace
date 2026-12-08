@@ -55,6 +55,32 @@ class TestFormatEvents(unittest.TestCase):
         self.assertIn("tool_name: web_search", text)
         self.assertIn("args: {'q': 'x'}", text)
 
+    def test_includes_the_fields_a_diagnosis_needs(self):
+        # Only six keys used to reach the prompt, so the model reported that a
+        # retrieval step returned nothing when its content was in the events.
+        events = [
+            _event(
+                "retrieval.responded",
+                step_index=1,
+                index_name="kb",
+                result_count=1,
+                top_score=0.91,
+                content="Completed in March 1889.",
+            ),
+            _event("tool.responded", step_index=2, tool_name="book", success=False),
+            _event("llm.responded", step_index=3, finish_reason="length", output="Partial"),
+        ]
+        text = _format_events(events, 1, 3)
+        for line in (
+            "index_name: kb",
+            "result_count: 1",
+            "top_score: 0.91",
+            "content: Completed in March 1889.",
+            "success: False",
+            "finish_reason: length",
+        ):
+            self.assertIn(line, text)
+
     def test_truncates_long_values(self):
         events = [_event("llm.responded", step_index=1, output="x" * 1000)]
         text = _format_events(events, 1, 1, signal_steps=[])

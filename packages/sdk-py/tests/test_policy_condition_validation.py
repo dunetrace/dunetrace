@@ -176,8 +176,10 @@ class TestRemoteLoadRefusesInsteadOfRaising(unittest.TestCase):
         with self.assertLogs("dunetrace.policies", level=logging.ERROR):
             engine.load(
                 [
-                    self._remote(1, {"trigger": "signal", "operator": "eq", "value": "X"}),
-                    self._remote(2, {"trigger": "signal", "operator": "contains", "value": "X"}),
+                    self._remote(1, {"trigger": "signal", "operator": "eq", "value": "TOOL_LOOP"}),
+                    self._remote(
+                        2, {"trigger": "signal", "operator": "contains", "value": "TOOL_LOOP"}
+                    ),
                     self._remote(3, {"trigger": "tool_call_count", "operator": "gt", "value": 5}),
                 ]
             )
@@ -185,6 +187,66 @@ class TestRemoteLoadRefusesInsteadOfRaising(unittest.TestCase):
         self.assertEqual(
             sorted(p.id for p in engine._policies), [2, 3], "only the dead one is dropped"
         )
+
+
+class TestSignalPolicyNamesAnInPathType(unittest.TestCase):
+    """A signal policy runs in the agent process, so it can only ever see the
+    in-path detectors' types. The Incidents page offered '+ Create policy' for
+    semantic findings and then showed them covered by a policy that never fires."""
+
+    def _policy(self, value, operator="contains"):
+        return Policy(
+            name="p",
+            condition={"trigger": "signal", "operator": operator, "value": value},
+            action={"type": "log"},
+        )
+
+    def test_in_path_types_are_accepted(self):
+        self._policy("TOOL_LOOP")
+        self._policy("RETRY_STORM")
+
+    def test_pack_types_are_accepted(self):
+        self._policy("VOICE_SILENCE_TIMEOUT")
+
+    def test_semantic_types_are_refused(self):
+        for name in ("HALLUCINATION", "TASK_COMPLETION", "USER_FRUSTRATION"):
+            with self.assertRaises(PolicyConfigError, msg=name) as ctx:
+                self._policy(name)
+            self.assertIn("can never fire", str(ctx.exception))
+
+    def test_server_only_structural_types_are_refused(self):
+        for name in (
+            "DELEGATION_LOOP",
+            "HANDOFF_CONTEXT_LOSS",
+            "PROMPT_INJECTION_SIGNAL",
+            "MEMORY_GROWTH_PATTERN",
+        ):
+            with self.assertRaises(PolicyConfigError, msg=name):
+                self._policy(name)
+
+    def test_custom_detector_types_are_refused(self):
+        with self.assertRaises(PolicyConfigError):
+            self._policy("CUSTOM_LATE_TOOLS")
+
+    def test_a_typo_gets_a_hint(self):
+        with self.assertRaises(PolicyConfigError) as ctx:
+            self._policy("TOOL_LOOPS")
+        self.assertIn("Did you mean 'TOOL_LOOP'?", str(ctx.exception))
+
+    def test_list_values_are_checked_too(self):
+        self._policy(["TOOL_LOOP"], operator="eq")
+        with self.assertRaises(PolicyConfigError):
+            self._policy(["TOOL_LOOP", "HALLUCINATION"], operator="eq")
+
+    def test_the_in_path_set_is_tier1_plus_packs(self):
+        from dunetrace.detectors import TIER1_DETECTORS
+        from dunetrace.packs import PACK_REGISTRY
+        from dunetrace.policies import in_path_signal_types
+
+        expected = {d.name for d in TIER1_DETECTORS}
+        for pack in PACK_REGISTRY.values():
+            expected.update(d.name for d in pack.detectors)
+        self.assertEqual(in_path_signal_types(), frozenset(expected))
 
 
 # ── The correct form still works, end to end ─────────────────────────────────

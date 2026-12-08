@@ -29,7 +29,7 @@ from haystack.dataclasses import ChatMessage
 from dunetrace import Dunetrace
 from dunetrace.integrations.haystack import DunetraceHaystackTracer
 
-dt = Dunetrace()   # local dev, no API key needed
+dt = Dunetrace(endpoint="http://localhost:8001")   # local stack, no API key needed
 haystack.tracing.enable_tracing(
     DunetraceHaystackTracer(dt, agent_id="my-pipeline", model="gpt-4o-mini")
 )

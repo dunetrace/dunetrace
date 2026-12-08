@@ -1953,42 +1953,84 @@ async def record_custom_detector_results(
     results: list[dict],
     org_id: str,
 ) -> None:
-    """Bulk-insert custom detector evaluation results for shadow analytics.
+    """Record custom detector evaluation results for shadow analytics, at most
+    once per (org, detector, run).
 
     Each entry: {detector_id, run_id, agent_id, fired}. org_id is a single param,
     not per-entry — all results in one call come from evaluating one run.
+
+    Idempotent, because the same run is evaluated more than once: a retry after
+    a later write in process_run failed, and a reprocess when a run first seen
+    as stalled completes. A new (detector, run) pair is inserted and counts
+    toward total_runs; an existing not-fired row that now fires is upgraded and
+    counts toward shadow_fire_count; anything already recorded changes nothing.
+    A plain INSERT here gave every retried run a second row and a second count.
     """
     if not results or not _pool:
         return
-    fired_ids = [r["detector_id"] for r in results if r["fired"]]
-    all_ids = [r["detector_id"] for r in results]
     async with _pool.acquire() as conn:
         async with conn.transaction():
-            await conn.executemany(
+            rows = await conn.fetch(
                 """
-                INSERT INTO custom_detector_results (detector_id, run_id, agent_id, fired, org_id)
-                VALUES ($1, $2, $3, $4, $5)
-                """,
-                [
-                    (r["detector_id"], r["run_id"], r["agent_id"], r["fired"], org_id)
-                    for r in results
-                ],
-            )
-            if all_ids:
-                await conn.execute(
-                    "UPDATE custom_detectors SET total_runs = total_runs + 1 WHERE id = ANY($1::bigint[])",
-                    all_ids,
+                WITH incoming AS (
+                    SELECT *
+                    FROM unnest($1::bigint[], $2::text[], $3::text[], $4::boolean[])
+                        AS t(detector_id, run_id, agent_id, fired)
+                ),
+                upgraded AS (
+                    UPDATE custom_detector_results r
+                    SET fired = TRUE
+                    FROM incoming i
+                    WHERE r.org_id = $5
+                      AND r.detector_id = i.detector_id
+                      AND r.run_id = i.run_id
+                      AND i.fired
+                      AND NOT r.fired
+                    RETURNING r.detector_id
+                ),
+                inserted AS (
+                    INSERT INTO custom_detector_results
+                        (detector_id, run_id, agent_id, fired, org_id)
+                    SELECT i.detector_id, i.run_id, i.agent_id, i.fired, $5
+                    FROM incoming i
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM custom_detector_results r
+                        WHERE r.org_id = $5
+                          AND r.detector_id = i.detector_id
+                          AND r.run_id = i.run_id
+                    )
+                    RETURNING detector_id, fired
                 )
-            if fired_ids:
+                SELECT detector_id, TRUE AS new_run, fired AS newly_fired FROM inserted
+                UNION ALL
+                SELECT detector_id, FALSE AS new_run, TRUE AS newly_fired FROM upgraded
+                """,
+                [r["detector_id"] for r in results],
+                [r["run_id"] for r in results],
+                [r["agent_id"] for r in results],
+                [bool(r["fired"]) for r in results],
+                org_id,
+            )
+            new_run_ids = [r["detector_id"] for r in rows if r["new_run"]]
+            newly_fired_ids = [r["detector_id"] for r in rows if r["newly_fired"]]
+            if new_run_ids:
+                await conn.execute(
+                    "UPDATE custom_detectors SET total_runs = total_runs + 1 "
+                    "WHERE id = ANY($1::bigint[]) AND org_id = $2",
+                    new_run_ids,
+                    org_id,
+                )
+            if newly_fired_ids:
                 # Only increment shadow_fire_count for detectors still in shadow mode;
                 # active detectors that fire should not skew the shadow analytics.
                 await conn.execute(
                     """
                     UPDATE custom_detectors
                     SET shadow_fire_count = shadow_fire_count + 1
-                    WHERE id = ANY($1::bigint[]) AND status = 'shadow'
+                    WHERE id = ANY($1::bigint[]) AND org_id = $2 AND status = 'shadow'
                     """,
-                    fired_ids,
+                    newly_fired_ids,
+                    org_id,
                 )
 
 

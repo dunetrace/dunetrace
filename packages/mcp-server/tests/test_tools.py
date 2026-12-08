@@ -1849,6 +1849,41 @@ class TestListPolicies(unittest.TestCase):
         self.assertIn("No policies found", out)
         self.assertIn("create_policy", out)
 
+    def test_marks_a_dry_run_policy(self):
+        dry = [{**self.POLICIES[0], "mode": "dry_run"}]
+        with patch("dunetrace_mcp.client.get", return_value={"policies": dry}):
+            out = srv.list_policies()
+        self.assertIn("enabled, dry run", out)
+
+
+class TestCreatePolicy(unittest.TestCase):
+    COND = '{"trigger": "tool_call_count", "operator": "gt", "value": 20}'
+    STOP = '{"type": "stop"}'
+
+    def test_mode_defaults_to_enforcing(self):
+        with patch(
+            "dunetrace_mcp.client.post", return_value={"id": 3, "mode": "enforcing"}
+        ) as post:
+            out = srv.create_policy("cap", "*", self.COND, self.STOP)
+        self.assertEqual(post.call_args.args[1]["mode"], "enforcing")
+        self.assertIn("Mode:       enforcing", out)
+        self.assertNotIn("executes nothing", out)
+
+    def test_dry_run_is_sent_and_explained(self):
+        with patch("dunetrace_mcp.client.post", return_value={"id": 3, "mode": "dry_run"}) as post:
+            out = srv.create_policy("cap", "*", self.COND, self.STOP, mode="dry_run")
+        self.assertEqual(post.call_args.args[1]["mode"], "dry_run")
+        self.assertIn("Mode:       dry_run", out)
+        self.assertIn("executes nothing", out)
+
+    def test_summary_shows_the_stored_condition_fields(self):
+        """It read metric/threshold, keys no policy carries, so every summary
+        said metric=? threshold=?."""
+        with patch("dunetrace_mcp.client.post", return_value={"id": 3}):
+            out = srv.create_policy("cap", "*", self.COND, self.STOP)
+        self.assertIn("trigger=tool_call_count", out)
+        self.assertIn("value=20", out)
+
 
 class TestCompareRuns(unittest.TestCase):
     """Smoke tests for compare_runs."""

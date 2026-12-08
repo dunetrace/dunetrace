@@ -201,9 +201,9 @@ class TestNonStopPolicies(unittest.TestCase):
         class _RecordingEngine(PolicyEngine):
             # *args/**kwargs forwards the evaluator's context arg (added when
             # expression conditions landed) without re-coupling to the signature.
-            def evaluate(self, agent_id, metrics, triggered, *args, **kwargs):
+            def decide(self, agent_id, metrics, triggered, *args, **kwargs):
                 triggered_at.append(metrics["tool_call_count"])
-                return super().evaluate(agent_id, metrics, triggered, *args, **kwargs)
+                return super().decide(agent_id, metrics, triggered, *args, **kwargs)
 
         client = _FakeClient()
         client._policy_engine = _RecordingEngine()

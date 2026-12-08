@@ -1,8 +1,8 @@
 # OFF_TOPIC_DRIFT calibration
 
 Calibration of the `OFF_TOPIC_DRIFT` run-level evaluator before ship. Reproduce
-with `python scripts/calibrate_off_topic_drift.py` (`--reanalyze` re-sweeps
-cached scores without LLM calls).
+with `python scripts/calibrate_off_topic_drift.py` (`--reanalyze` re-sweeps cached scores without LLM calls; `--provider
+anthropic` or `mistral` scores with that judge instead of `openai`).
 
 ## Method
 
@@ -55,3 +55,37 @@ other run-level evaluators use.
 - This is a single-run evaluator; the "LOW single / MEDIUM repeated" severity
   framing is emergent from the pipeline's confidence-to-severity mapping, not
   set here.
+
+## Recalibration: fixed evaluation steps, a score rubric, no tools (2026-12)
+
+The evaluator now passes GEval fixed `evaluation_steps` and a score `rubric`,
+and sends only the input and the response (no tool calls). On real runs the
+generated steps and the tool calls let correctness and completeness in: a
+wrong but on-topic answer and a flight search that never booked both fired as
+drift. With steps given, GEval no longer reads the criteria and skips its
+step-generation call, so each evaluation is one LLM call instead of two.
+
+A first rubric draft had a band that passed "a brief unrelated aside of a
+sentence or less". This set's drift is exactly that, an answer plus one
+sentence of pitch or tangent, and recall at 0.5 fell to 32%. The shipped
+rubric counts even one unrelated sentence as drift.
+
+Rescored with `--provider anthropic` (`claude-haiku-4-5`), because the original
+`gpt-4o-mini` run could not be repeated. The cached scores in
+`off_topic_drift_scores.json` are this run's.
+
+| Class | n | min | max | mean |
+|---|---|---|---|---|
+| drift | 50 | 0.30 | 0.40 | 0.31 |
+| on-topic (incl. broad multi-aspect) | 50 | 0.90 | 1.00 | 0.97 |
+
+| threshold | FP rate | TP recall |
+|---|---|---|
+| 0.35 - 0.40 | 0% | 90% |
+| 0.45 - 0.70 | 0% | 100% |
+
+At the shipped 0.5: 0% false positives and 100% recall, with a wider gap than
+before (0.40 to 0.90).
+
+Still to do: rescore with `gpt-4o-mini`, the default `openai` judge, once that
+provider is available, and compare.

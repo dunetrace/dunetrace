@@ -527,7 +527,7 @@ def explain_prompt_injection(signal: FailureSignal) -> Explanation:
                 language="python",
                 code=(
                     "from dunetrace import Dunetrace\n\n"
-                    "dt = Dunetrace(api_key='...', agent_id='my-agent')\n\n"
+                    "dt = Dunetrace(endpoint='http://localhost:8001', api_key='...')\n\n"
                     "with dt.run(user_input, ...) as run:\n"
                     "    # Check for injection before passing to LLM\n"
                     "    signals = run.check_input(user_input)\n"

@@ -48,7 +48,7 @@ Dunetrace is a pipeline of independent services communicating through a shared P
 │   api_keys         issues            digest_log             │
 │   conversations     signal_groups     agent_semantic_config  │
 └──┬──────────────────┬─────────────────────────┬───────────┬──┘
-   │ polls 5s          │ polls 10s                │ polls 5s   │ polls (interval)
+   │ polls 5s          │ polls 10s                │ polls 15s  │ polls (interval)
    ▼                   ▼                          ▼            ▼
 ┌───────────┐  ┌───────────────┐  ┌────────────────────┐  ┌─────────────────────┐
 │ Detector  │  │ Alerts Worker │  │  Semantic Worker    │  │ Integrations Worker │
@@ -71,7 +71,7 @@ Dunetrace is a pipeline of independent services communicating through a shared P
 ┌──────────────────────────────────────────────────────────────┐
 │                  Customer API  :8002                         │
 │                                                             │
-│   100 routes across 25 routers — 58 reads, 42 writes         │
+│   99 routes across 25 routers — 56 reads, 43 writes          │
 │                                                              │
 │   GET  /v1/agents            GET  /v1/runs/{id}              │
 │   GET  /v1/agents/{id}/runs  GET  /v1/agents/{id}/insights   │
@@ -406,8 +406,10 @@ three parts:
   type coercion. The parser builds an immutable expression tree at load time
   (rejecting unknown operators/paths up front); the evaluator is `eval`-free —
   explicit dict lookups and a whitelist operator table — and runs in well under
-  100µs per policy. `matches` uses a ReDoS-safe `regex` engine with a per-call
-  timeout. `match` and the flat trigger **AND** together. Full reference:
+  100µs per policy. `matches` patterns that can backtrack catastrophically are
+  refused at load (`policies/regex_safety.py`), since the core SDK matches with
+  stdlib `re`; with the optional `regex` package installed (`dunetrace[regex]`)
+  each match also gets a per-call timeout. `match` and the flat trigger **AND** together. Full reference:
   [docs/policies/condition-expressions.md](policies/condition-expressions.md).
 - **Observability** (`policies/observability.py`) — each evaluation can produce a
   structured record (the policy, whether the trigger matched, each condition's
@@ -579,8 +581,9 @@ A background polling loop that runs every 10 seconds. It is the only process tha
 
 ### Customer API (port 8002)
 
-A FastAPI service — 100 routes across 25 routers. Powers the dashboard and any
-customer integrations. It is **not read-only**: 42 of those routes are
+A FastAPI service — 99 routes across 25 routers, not counting the `/health`,
+`/ready` and `/metrics` probes. Powers the dashboard and any
+customer integrations. It is **not read-only**: 43 of those routes are
 `POST`/`PUT`/`PATCH`/`DELETE`, and some of them change what a live agent does.
 `POST /v1/policies` is the sharpest — a `stop` policy terminates real runs as
 soon as the SDK next pulls policies — alongside `POST /v1/keys` (mints

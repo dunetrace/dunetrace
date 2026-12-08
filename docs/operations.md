@@ -281,7 +281,7 @@ Names are validated to start with `dunetrace_`, counters end in `_total`, latenc
 |---|---|---|
 | `dunetrace_semantic_backlog` | | Unevaluated runs found by the most recent poll (capped at `BATCH_SIZE`) |
 | `dunetrace_semantic_processed_total` | `result` = `sampled` \| `skipped` | Runs a sampling decision was recorded for |
-| `dunetrace_semantic_failures_total` | `where` = `poll` \| `evaluator` \| `second_opinion` \| `conversation_evaluator` \| `conversation` | Errors the worker contained, by where |
+| `dunetrace_semantic_failures_total` | `where` = `poll` \| `run` \| `evaluator` \| `write` \| `second_opinion` \| `conversation_evaluator` \| `conversation` | Errors the worker contained, by where. `run` is one run's processing failing outside an evaluator; `write` is recording an evaluator's result after the LLM call succeeded |
 | `dunetrace_semantic_external_calls_total` | `provider`, `status` = `ok` \| `error` | Evaluator invocations (one LLM-backed DeepEval call each), by the provider that evaluator was built with — a second opinion carries its own, usually different, provider |
 | `dunetrace_semantic_external_call_seconds` | `provider` | Latency of one evaluator invocation |
 | `dunetrace_semantic_poll_seconds` | | One poll cycle |
@@ -447,7 +447,7 @@ The fingerprint is a call that measurably took time and measurably produced
 nothing:
 
 ```
-output_length = 0 AND finish_reason = 'stop' AND completion_tokens = 0 AND latency_ms > 0
+output_length = 0 AND finish_reason is a normal stop AND completion_tokens = 0 AND latency_ms > 0
 ```
 
 `latency_ms > 0` is what separates a real round-trip from a call that never
@@ -466,9 +466,12 @@ two on `(org_id, run_id, step_index)` — `llm.responded` is emitted with
 `advance=False` and therefore shares its `llm.called`'s `step_index`, which makes
 that key work even for events predating `call_id`.
 
-Both `finish_reason = 'stop'` and `finish_reason IS NULL` count. A current SDK
-omits `finish_reason` when it could not read one, but events already stored — and
-every agent still running a pre-provenance SDK — carry the fabricated `'stop'`.
+"A normal stop" is any provider's spelling of it (`stop`, `end_turn`,
+`stop_sequence`, `complete`, compared case-insensitively), the same set the
+in-run detector uses (`dunetrace.finish_reasons`). `finish_reason IS NULL` counts
+too. A current SDK omits `finish_reason` when it could not read one, but events
+already stored, and every agent still running a pre-provenance SDK, carry the
+fabricated `'stop'`.
 
 **Worked example.** The incident this comes from: `langchain_openai` calls
 `client.with_raw_response.create()`, so `Completions.create` returned a

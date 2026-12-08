@@ -44,6 +44,7 @@ from dunetrace.models import (
     Severity,
     ToolCall,
 )
+from dunetrace.finish_reasons import is_natural_stop, is_truncated
 from dunetrace.policies import compute_run_cost
 
 logger = logging.getLogger("dunetrace.detectors")
@@ -82,7 +83,7 @@ def _matches_degraded_fingerprint(call: "LlmCall") -> bool:
         (call.output_length or 0) == 0
         and (call.completion_tokens or 0) == 0
         and (call.latency_ms or 0) > 0
-        and (call.finish_reason is None or call.finish_reason == "stop")
+        and (call.finish_reason is None or is_natural_stop(call.finish_reason))
     )
 
 
@@ -253,8 +254,12 @@ class OversizedToolArgumentsDetector(BaseDetector):
 
 class ToolLoopDetector(BaseDetector):
     """
-    Same tool called >= THRESHOLD times within a WINDOW of steps. High confidence — the
-    pattern is structurally unambiguous.
+    Same tool called >= THRESHOLD times within any WINDOW consecutive tool calls. High
+    confidence — the pattern is structurally unambiguous.
+
+    Every window is checked, latest first. The worker runs this once, at run end, and
+    checking only the final window missed every loop the agent later broke out of: eight
+    identical searches followed by five other calls read as clean.
 
     Tunable: WINDOW (default 5) — sliding window width. Increase for agents that legitimately
     burst the same tool (e.g. paginated search). THRESHOLD (default 3) — repetitions needed
@@ -266,57 +271,74 @@ class ToolLoopDetector(BaseDetector):
     WINDOW = 5
     THRESHOLD = 3
 
+    def _latest_looping_window(self, calls: list) -> Optional[Tuple[list, str]]:
+        """(window, tool) for the latest WINDOW-call span in which one tool
+        reaches THRESHOLD, or None. One pass, sliding right to left."""
+        width = self.WINDOW
+        end = len(calls)
+        counts = Counter(c.tool_name for c in calls[end - width : end])
+        while True:
+            for tool, count in counts.items():
+                if count >= self.THRESHOLD:
+                    return calls[end - width : end], tool
+            if end == width:
+                return None
+            leaving = calls[end - 1].tool_name
+            counts[leaving] -= 1
+            if not counts[leaving]:
+                del counts[leaving]
+            counts[calls[end - width - 1].tool_name] += 1
+            end -= 1
+
     def on_run_completion(self, state: RunState) -> Optional[FailureSignal]:
-        if len(state.tool_calls) < self.WINDOW:
+        if self.WINDOW < 1 or len(state.tool_calls) < self.WINDOW:
             return None
 
-        window = state.tool_calls[-self.WINDOW :]
-        counts = Counter(c.tool_name for c in window)
-
-        for tool, count in counts.items():
-            if count >= self.THRESHOLD:
-                all_calls = [c for c in state.tool_calls if c.tool_name == tool]
-                args_list = [c.args for c in all_calls]
-                unique_args = len(set(args_list))
-                calls_with_result = [c for c in all_calls if c.success is not None]
-                success_rate = (
-                    sum(1 for c in calls_with_result if c.success) / len(calls_with_result)
-                    if calls_with_result
-                    else None
+        found = self._latest_looping_window(state.tool_calls)
+        if found is not None:
+            window, tool = found
+            all_calls = [c for c in state.tool_calls if c.tool_name == tool]
+            args_list = [c.args for c in all_calls]
+            unique_args = len(set(args_list))
+            calls_with_result = [c for c in all_calls if c.success is not None]
+            success_rate = (
+                sum(1 for c in calls_with_result if c.success) / len(calls_with_result)
+                if calls_with_result
+                else None
+            )
+            first_step = all_calls[0].step_index
+            last_step = all_calls[-1].step_index
+            loop_steps = set(range(first_step + 1, last_step + 1))
+            wasted_tokens = (
+                sum(
+                    lc.prompt_tokens
+                    for lc in state.llm_calls
+                    if lc.step_index in loop_steps and lc.prompt_tokens is not None
                 )
-                first_step = all_calls[0].step_index
-                last_step = all_calls[-1].step_index
-                loop_steps = set(range(first_step + 1, last_step + 1))
-                wasted_tokens = (
-                    sum(
-                        lc.prompt_tokens
-                        for lc in state.llm_calls
-                        if lc.step_index in loop_steps and lc.prompt_tokens is not None
-                    )
-                    or None
-                )
-                return FailureSignal(
-                    failure_type=FailureType.TOOL_LOOP,
-                    severity=self.SEVERITY,
-                    run_id=state.run_id,
-                    agent_id=state.agent_id,
-                    agent_version=state.agent_version,
-                    step_index=window[-1].step_index,
-                    confidence=_scale_confidence(len(all_calls) / self.THRESHOLD),
-                    evidence={
-                        "tool": tool,
-                        "count": len(all_calls),
-                        "window": self.WINDOW,
-                        "first_step": first_step,
-                        "last_step": last_step,
-                        "step_indices": [c.step_index for c in all_calls],
-                        "args": args_list,
-                        "args_identical": unique_args == 1,
-                        "args_similar": unique_args <= 2,
-                        "success_rate": success_rate,
-                        "wasted_tokens": wasted_tokens,
-                    },
-                )
+                or None
+            )
+            return FailureSignal(
+                failure_type=FailureType.TOOL_LOOP,
+                severity=self.SEVERITY,
+                run_id=state.run_id,
+                agent_id=state.agent_id,
+                agent_version=state.agent_version,
+                step_index=window[-1].step_index,
+                confidence=_scale_confidence(len(all_calls) / self.THRESHOLD),
+                evidence={
+                    "tool": tool,
+                    "count": len(all_calls),
+                    "window": self.WINDOW,
+                    "first_step": first_step,
+                    "last_step": last_step,
+                    "step_indices": [c.step_index for c in all_calls],
+                    "args": args_list,
+                    "args_identical": unique_args == 1,
+                    "args_similar": unique_args <= 2,
+                    "success_rate": success_rate,
+                    "wasted_tokens": wasted_tokens,
+                },
+            )
         return None
 
 
@@ -325,8 +347,12 @@ class ToolLoopDetector(BaseDetector):
 
 class ToolThrashingDetector(BaseDetector):
     """
-    Agent oscillates between exactly two tools — [A, B, A, B, A, B] — within WINDOW steps,
-    usually because it can't reconcile conflicting tool outputs.
+    Agent oscillates between exactly two tools — [A, B, A, B, A, B] — over WINDOW
+    consecutive tool calls, usually because it can't reconcile conflicting tool outputs.
+
+    Every window is checked, latest first, for the same reason as TOOL_LOOP: the worker
+    runs this once at run end, and an oscillation the agent later broke out of is still
+    one that happened.
 
     Tunable: WINDOW (default 6) — must be even for a clean alternating-pair check. Larger
     values require the oscillation to be sustained longer before firing.
@@ -337,31 +363,35 @@ class ToolThrashingDetector(BaseDetector):
     WINDOW = 6
 
     def on_run_completion(self, state: RunState) -> Optional[FailureSignal]:
-        if len(state.tool_calls) < self.WINDOW:
+        width = self.WINDOW
+        calls = state.tool_calls
+        if width < 2 or len(calls) < width:
             return None
 
-        names = [c.tool_name for c in state.tool_calls[-self.WINDOW :]]
-        unique = set(names)
-
-        if len(unique) == 2:
-            alternating = all(names[i] != names[i + 1] for i in range(len(names) - 1))
-            if alternating:
-                tools = list(unique)
-                return FailureSignal(
-                    failure_type=FailureType.TOOL_THRASHING,
-                    severity=self.SEVERITY,
-                    run_id=state.run_id,
-                    agent_id=state.agent_id,
-                    agent_version=state.agent_version,
-                    step_index=state.current_step,
-                    confidence=0.90,
-                    evidence={
-                        "tool_a": tools[0],
-                        "tool_b": tools[1],
-                        "pattern": names,
-                        "count": len(names),
-                    },
-                )
+        names_all = [c.tool_name for c in calls]
+        for end in range(len(names_all), width - 1, -1):
+            names = names_all[end - width : end]
+            if len(set(names)) != 2 or any(names[i] == names[i + 1] for i in range(width - 1)):
+                continue
+            return FailureSignal(
+                failure_type=FailureType.TOOL_THRASHING,
+                severity=self.SEVERITY,
+                run_id=state.run_id,
+                agent_id=state.agent_id,
+                agent_version=state.agent_version,
+                # Unchanged for an oscillation still going at run end; the
+                # window's last call for one the agent broke out of.
+                step_index=(
+                    state.current_step if end == len(names_all) else calls[end - 1].step_index
+                ),
+                confidence=0.90,
+                evidence={
+                    "tool_a": names[0],
+                    "tool_b": names[1],
+                    "pattern": names,
+                    "count": len(names),
+                },
+            )
         return None
 
 
@@ -921,7 +951,9 @@ class ExcessiveRetrievalDetector(BaseDetector):
 
 class LlmTruncationLoopDetector(BaseDetector):
     """
-    finish_reason="length" fires THRESHOLD or more times in a run. One truncation is
+    A response is truncated (finish_reason "length", or "max_tokens" for
+    Anthropic and Bedrock; see dunetrace.finish_reasons) THRESHOLD or more
+    times in a run. One truncation is
     recoverable; multiple means the agent isn't handling incomplete responses — it keeps
     calling the LLM with a context that truncates every time (tool outputs appended without
     summarising, context already bloated, etc.). HIGH severity because truncated outputs
@@ -939,13 +971,13 @@ class LlmTruncationLoopDetector(BaseDetector):
         if len(state.llm_calls) < self.THRESHOLD:
             return None
 
-        # None (unreadable response) is deliberately not "length": we cannot
+        # None (unreadable response) is deliberately not truncated: we cannot
         # claim a truncation we never observed. This detector keys solely on
         # finish_reason with no corroborating evidence, so an unreadable call
         # contributes nothing here and is reported by
         # INSTRUMENTATION_DEGRADED instead.
         truncated = [
-            c for c in state.llm_calls if c.finish_reason == "length" and not _is_unmeasurable(c)
+            c for c in state.llm_calls if is_truncated(c.finish_reason) and not _is_unmeasurable(c)
         ]
 
         if len(truncated) < self.THRESHOLD:
@@ -1008,7 +1040,6 @@ class SilentTruncationDetector(BaseDetector):
     SEVERITY = None  # computed per-signal: MEDIUM or HIGH
     MAX_COST_NS = 50_000
 
-    TRUNCATION_REASONS = ("length", "max_tokens")
     MIN_OUTPUT_LENGTH = 1
     LOOP_THRESHOLD = 2
 
@@ -1017,14 +1048,15 @@ class SilentTruncationDetector(BaseDetector):
         if not llm_calls:
             return None
 
-        # `None in TRUNCATION_REASONS` is False, which is the correct branch —
-        # made explicit here so it reads as a decision rather than an accident.
-        # Same reasoning as LLM_TRUNCATION_LOOP: finish_reason is this
-        # detector's only evidence, so an unreadable one is not evidence.
+        # is_truncated(None) is False, which is the correct branch. Same
+        # reasoning as LLM_TRUNCATION_LOOP: finish_reason is this detector's
+        # only evidence, so an unreadable one is not evidence. Both detectors
+        # must use the same truncation test: this one steps aside at
+        # LOOP_THRESHOLD on the promise that the loop detector fires, and when
+        # only this one knew "max_tokens", repeated Anthropic truncation fired
+        # neither.
         all_truncated = [
-            c
-            for c in llm_calls
-            if c.finish_reason in self.TRUNCATION_REASONS and not _is_unmeasurable(c)
+            c for c in llm_calls if is_truncated(c.finish_reason) and not _is_unmeasurable(c)
         ]
         if not all_truncated:
             return None
@@ -1470,7 +1502,8 @@ class RetryStormDetector(BaseDetector):
 
 class EmptyLlmResponseDetector(BaseDetector):
     """
-    output_length == 0 with finish_reason == "stop" — the model returned nothing.
+    output_length == 0 on a normal stop (finish_reason "stop", "end_turn", ...;
+    see dunetrace.finish_reasons) — the model returned nothing.
     Most frameworks don't handle this gracefully; the agent typically crashes, loops, or
     silently produces a blank answer. High precision — a legitimate zero-length stop
     response is effectively impossible in normal operation. No tunable parameters.
@@ -1485,13 +1518,13 @@ class EmptyLlmResponseDetector(BaseDetector):
         # exact false positive that motivated provenance: a LangGraph agent
         # whose with_raw_response.create() returned a LegacyAPIResponse produced
         # a fabricated ("", "stop") pair on 100% of runs, which is byte-for-byte
-        # this detector's trigger. The `== "stop"` comparison already excludes
+        # this detector's trigger. is_natural_stop(None) is False, which excludes
         # None; the explicit degraded check below covers the partial case where
         # finish_reason was readable but the content was not.
         empty = [
             c
             for c in state.llm_calls
-            if c.finish_reason == "stop"
+            if is_natural_stop(c.finish_reason)
             and getattr(c, "output_length", None) == 0
             and not _is_unmeasurable(c)
         ]
@@ -1510,7 +1543,7 @@ class EmptyLlmResponseDetector(BaseDetector):
             evidence={
                 "occurrences": len(empty),
                 "first_step": first.step_index,
-                "finish_reason": "stop",
+                "finish_reason": first.finish_reason,
             },
         )
 
@@ -1657,7 +1690,7 @@ class FirstStepFailureDetector(BaseDetector):
             for c in state.llm_calls
             if c.step_index <= self.MAX_STEP
             and getattr(c, "output_length", None) == 0
-            and c.finish_reason == "stop"
+            and is_natural_stop(c.finish_reason)
             and not _is_unmeasurable(c)
         ]
         if early_empty:

@@ -921,7 +921,7 @@ async def fetch_policies(agent_id: str, org_id: str) -> list:
             rows = await conn.fetch(
                 """
                 SELECT id, agent_id, name, condition, action, enabled, priority,
-                       signature, sig_version
+                       signature, sig_version, mode
                 FROM policies
                 WHERE org_id = $1
                   AND enabled = TRUE
@@ -950,6 +950,9 @@ async def fetch_policies(agent_id: str, org_id: str) -> list:
                 "priority": r["priority"],
                 "signature": r["signature"] or "",
                 "sig_version": r["sig_version"] or 1,
+                # Without it every SDK read a dry-run policy as enforcing, and
+                # a v3 signature (which covers mode) could never verify.
+                "mode": r["mode"] or "enforcing",
             }
             for r in rows
         ]

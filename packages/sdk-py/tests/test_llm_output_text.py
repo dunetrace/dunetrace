@@ -70,5 +70,44 @@ class TestLlmOutputText(unittest.TestCase):
         self.assertEqual(struct_text, "sensitive text")
 
 
+class TestOutputLengthDefaultsToTheText(unittest.TestCase):
+    """output_length used to default to 0 even when output= was passed, so a
+    manual caller reporting a real answer fired EMPTY_LLM_RESPONSE (and
+    FIRST_STEP_FAILURE on step one). The TypeScript SDK already derived it."""
+
+    def _respond(self, **kwargs):
+        c = _client()
+        with c.run("a") as run:
+            run.llm_called("gpt-4o")
+            run.llm_responded(**kwargs)
+            payload = _last_llm_responded(run).payload
+            struct = run.state.llm_calls[-1].output_length
+        c.shutdown(timeout=1)
+        return payload.get("output_length"), struct
+
+    def test_length_comes_from_the_text(self):
+        self.assertEqual(self._respond(output="hello there"), (11, 11))
+
+    def test_explicit_length_wins(self):
+        # e.g. text truncated by the caller, real size known
+        self.assertEqual(self._respond(output="hel", output_length=5000), (5000, 5000))
+
+    def test_no_text_is_zero(self):
+        self.assertEqual(self._respond(), (0, 0))
+        self.assertEqual(self._respond(output=None), (0, 0))
+
+    def test_a_real_answer_does_not_fire_empty_response(self):
+        from dunetrace.detectors import EmptyLlmResponseDetector, FirstStepFailureDetector
+
+        c = _client()
+        with c.run("a") as run:
+            run.llm_called("gpt-4o")
+            run.llm_responded(output="You said: book a table.", completion_tokens=7)
+            state = run.state
+        c.shutdown(timeout=1)
+        self.assertIsNone(EmptyLlmResponseDetector().on_run_completion(state))
+        self.assertIsNone(FirstStepFailureDetector().on_run_completion(state))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

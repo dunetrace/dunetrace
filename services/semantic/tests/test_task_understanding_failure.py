@@ -28,6 +28,25 @@ def _run(
 
 
 class TestTaskUnderstandingFailureEvaluator(unittest.TestCase):
+    def test_steps_are_fixed_and_exclude_accuracy_and_completeness(self):
+        """Generated steps let correctness back in: the judge called a wrong
+        answer on-topic and the right task, then failed it for its facts,
+        and failed a partial attempt at the right task for being partial."""
+        fake = MagicMock(success=True, score=1.0, reason="", input_tokens=1, output_tokens=1)
+        captured = {}
+
+        def capture(*args, **kwargs):
+            captured.update(kwargs)
+            return fake
+
+        with patch("semantic_svc.evaluators.task_understanding_failure.GEval", side_effect=capture):
+            self._build().evaluate(_run())
+        steps = captured.get("evaluation_steps") or []
+        self.assertTrue(steps)
+        self.assertTrue(any("wrong facts" in step for step in steps))
+        self.assertTrue(any("incomplete" in step for step in steps))
+        self.assertTrue(captured.get("rubric"))
+
     def _build(self):
         with patch("semantic_svc.evaluators.task_understanding_failure.build_deepeval_model"):
             return TaskUnderstandingFailureEvaluator(provider="openai", model_name="gpt-4o-mini")

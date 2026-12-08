@@ -675,9 +675,69 @@ class TestPolicyFetchAuth:
         )
         assert seen == ["from-header"]
 
-    async def test_no_key_at_all_is_rejected(self, client):
+    async def test_no_key_at_all_is_rejected(self, client, monkeypatch):
+        monkeypatch.setattr("ingest_svc.config.settings.AUTH_MODE", "prod")
         r = await client.get("/v1/policies", params={"agent_id": "agent-xyz"})
         assert r.status_code == 401
+        assert "Missing API key" in r.json()["detail"]
+
+    async def test_no_key_is_served_in_dev_mode(self, client, monkeypatch):
+        """The quickstart SDK sends no key. /v1/ingest has always accepted that
+        in dev mode; this route refused it first, so a keyless SDK shipped
+        events and never received a policy: dry run could not work there."""
+        monkeypatch.setattr("ingest_svc.config.settings.AUTH_MODE", "dev")
+        r = await client.get("/v1/policies", params={"agent_id": "agent-xyz"})
+        assert r.status_code == 200, r.text
+        assert r.json() == {"policies": []}
+
+
+class TestFetchPoliciesFeed:
+    """The SDK-facing feed must carry `mode`. Without it every SDK read a
+    dry-run policy as enforcing, and a v3 signature (which covers mode) could
+    never verify."""
+
+    async def test_mode_is_selected_and_returned(self, monkeypatch):
+        from ingest_svc.db.postgres import fetch_policies
+
+        row = {
+            "id": 12,
+            "agent_id": "billing",
+            "name": "cap-tools",
+            "condition": '{"trigger": "tool_call_count", "operator": "gt", "value": 5}',
+            "action": '{"type": "stop"}',
+            "enabled": True,
+            "priority": 100,
+            "signature": "",
+            "sig_version": 3,
+            "mode": "dry_run",
+        }
+        pool, conn = _make_pool(fetchval_return=None, fetch_return=[row])
+        monkeypatch.setattr("ingest_svc.db.postgres._pool", pool)
+        out = await fetch_policies("billing", "org-1")
+        assert "mode" in conn.fetch.await_args.args[0]
+        assert out[0]["mode"] == "dry_run"
+        assert out[0]["action"] == {"type": "stop"}
+
+    async def test_feed_round_trips_into_an_sdk_dry_run_policy(self, monkeypatch):
+        from dunetrace.policies import Policy
+        from ingest_svc.db.postgres import fetch_policies
+
+        row = {
+            "id": 12,
+            "agent_id": "billing",
+            "name": "cap-tools",
+            "condition": {"trigger": "tool_call_count", "operator": "gt", "value": 5},
+            "action": {"type": "stop"},
+            "enabled": True,
+            "priority": 100,
+            "signature": "",
+            "sig_version": 3,
+            "mode": "dry_run",
+        }
+        pool, _ = _make_pool(fetchval_return=None, fetch_return=[row])
+        monkeypatch.setattr("ingest_svc.db.postgres._pool", pool)
+        (served,) = await fetch_policies("billing", "org-1")
+        assert Policy.from_dict(served).is_dry_run
 
 
 # ── org_id_for_key (real implementation, not the router-level mock) ────────────

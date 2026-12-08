@@ -36,14 +36,26 @@ class TestBuildEvaluationInput(unittest.TestCase):
         result = build_evaluation_input(events)
         self.assertEqual(result.actual_output, "final")
 
-    def test_tool_output_used_as_fallback_when_no_llm_output(self):
+    def test_tool_output_is_never_the_answer(self):
+        """No LLM output text means nothing to evaluate: a tool result is what
+        the agent read, not what it said."""
         events = [
             evt("run.started", {"input_text": "q"}),
             evt("tool.called", {"tool_name": "search"}),
             evt("tool.responded", {"tool_name": "search", "output": "search result text"}),
         ]
+        self.assertIsNone(build_evaluation_input(events))
+
+    def test_tool_output_after_the_answer_does_not_replace_it(self):
+        events = [
+            evt("run.started", {"input_text": "q"}),
+            evt("llm.responded", {"output": "the answer"}),
+            evt("tool.called", {"tool_name": "log_result"}),
+            evt("tool.responded", {"tool_name": "log_result", "output": '{"ok": true}'}),
+        ]
         result = build_evaluation_input(events)
-        self.assertEqual(result.actual_output, "search result text")
+        self.assertEqual(result.actual_output, "the answer")
+        self.assertEqual(result.tools_called[0].output, '{"ok": true}')
 
     def test_retrieval_content_collected_into_context(self):
         events = [

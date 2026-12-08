@@ -1,9 +1,9 @@
 """
 Tests for model pricing and cost estimation.
 
-Run:
-    cd services/explainer
-    python -m unittest tests.test_cost -v
+Run (the table lives in the SDK, so it must be importable):
+    PYTHONPATH=packages/schemas-py:packages/sdk-py:services/explainer \
+      python -m pytest services/explainer/tests/test_cost.py -v
 """
 
 from __future__ import annotations
@@ -91,47 +91,63 @@ class TestCostEstimation(unittest.TestCase):
         )
 
 
-class TestPriceTableParityWithSdk(unittest.TestCase):
-    """This table and the SDK's `_MODEL_PRICES` price the same models in two
-    processes: the SDK evaluates the `cost_usd` policy trigger in-process before
-    a run finishes, this one produces every server-side cost rollup. They are
-    separate because the SDK must keep zero dependencies, so nothing but a test
-    stops them drifting — and they had drifted, with `gpt-4o` priced at double
-    here for months.
+class TestOneTable(unittest.TestCase):
+    """There is one price table, dunetrace.pricing, and this module re-exports
+    it. There used to be two, kept in step by a test that compared only the
+    models both listed, and they disagreed on most of the rest: the cost_usd
+    policy and the dashboard priced claude-opus-4-1 18x apart."""
 
-    Units differ on purpose: the SDK stores USD per token, this stores USD per
-    1M tokens.
-    """
+    def test_services_price_from_the_sdk_table(self):
+        import dunetrace.pricing as pricing
 
-    @staticmethod
-    def _sdk_prices():
-        from dunetrace.policies import _MODEL_PRICES
+        self.assertIs(cost.estimate_cost, pricing.estimate_cost)
+        self.assertIs(cost._PRICES, pricing.PRICES)
 
-        return {
-            name: (round(p["input"] * 1e6, 6), round(p["output"] * 1e6, 6))
-            for name, p in _MODEL_PRICES.items()
-        }
+    def test_policy_cost_equals_dashboard_cost(self):
+        from types import SimpleNamespace
 
-    def test_shared_models_are_priced_identically(self):
-        service = {k: (float(i), float(o)) for k, (i, o) in cost._PRICES.items()}
-        sdk = self._sdk_prices()
-        shared = sorted(set(sdk) & set(service))
-        self.assertTrue(shared, "the two tables share no model keys at all")
-        mismatched = {k: (sdk[k], service[k]) for k in shared if sdk[k] != service[k]}
-        self.assertEqual(
-            mismatched,
-            {},
-            "price tables disagree (sdk, service) — update both or neither",
-        )
+        from dunetrace.policies import compute_run_cost
 
-    def test_every_mistral_model_is_in_both_tables(self):
-        """The two tables are allowed to carry different model *sets* — the SDK
-        ships a smaller one. Mistral is the exception: it was added to both in
-        one change, so a key missing from either is a mistake rather than a
-        deliberate omission."""
-        sdk = {k for k in self._sdk_prices() if "mistral" in k or "codestral" in k}
-        service = {k for k in cost._PRICES if "mistral" in k or "codestral" in k}
-        self.assertEqual(sdk, service)
+        for model in ("claude-opus-4-1", "claude-sonnet-4-5", "gpt-4.1", "gpt-5", "x-unknown"):
+            with self.subTest(model=model):
+                call = SimpleNamespace(model=model, prompt_tokens=1_000, completion_tokens=500)
+                self.assertAlmostEqual(compute_run_cost([call]), estimate_cost(model, 1_000, 500))
+
+
+class TestModelResolution(unittest.TestCase):
+    def test_dotted_versions_do_not_fall_back_to_the_major_version(self):
+        # "gpt-4.1" used to match "gpt-4" through a "." separator rule and
+        # was billed at the GPT-4 rate.
+        self.assertAlmostEqual(estimate_cost("gpt-4.1", 1_000_000, 1_000_000), 10.00)
+        self.assertAlmostEqual(estimate_cost("gpt-4.1-mini", 1_000_000, 1_000_000), 2.00)
+        self.assertAlmostEqual(estimate_cost("gpt-4", 1_000_000, 1_000_000), 90.00)
+
+    def test_current_anthropic_models(self):
+        # Verified against platform.claude.com pricing on 2026-12-08.
+        cases = [
+            ("claude-opus-4-1-20250805", 90.00),
+            ("claude-opus-4-5", 30.00),
+            ("claude-sonnet-4-5", 18.00),
+            ("claude-sonnet-4-20250514", 18.00),
+            ("claude-haiku-4-5", 6.00),
+        ]
+        for model, expected in cases:
+            with self.subTest(model=model):
+                self.assertAlmostEqual(estimate_cost(model, 1_000_000, 1_000_000), expected)
+
+    def test_provider_wrapped_ids_resolve(self):
+        cases = [
+            ("us.anthropic.claude-sonnet-4-5-20250929-v1:0", 18.00),  # Bedrock
+            ("mistral.mistral-large-2407-v1:0", 2.00),  # Bedrock
+            ("ft:gpt-4o-mini-2024-07-18:org::abc", 0.75),  # OpenAI fine-tune
+            ("azure/gpt-4o", 12.50),
+        ]
+        for model, expected in cases:
+            with self.subTest(model=model):
+                self.assertAlmostEqual(estimate_cost(model, 1_000_000, 1_000_000), expected)
+
+    def test_unknown_model_uses_the_default(self):
+        self.assertAlmostEqual(estimate_cost("gpt-5.1", 1_000_000, 1_000_000), 5.00)
 
 
 if __name__ == "__main__":

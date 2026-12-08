@@ -241,7 +241,7 @@ describe("EventBuffer — warning", () => {
 
 describe("Dunetrace — a run that overflows the buffer still reports itself", () => {
   it("run.completed survives and carries dropped_events", async () => {
-    const dt = new Dunetrace({ bufferSize: 8, flushIntervalMs: 99_999 });
+    const dt = new Dunetrace({ endpoint: "http://localhost:8001", bufferSize: 8, flushIntervalMs: 99_999 });
     const noisy = dt.tool(async (_i: unknown) => "ok", "noisy");
 
     await dt.run("agent", { model: "gpt-4o" }, async () => {
@@ -258,7 +258,7 @@ describe("Dunetrace — a run that overflows the buffer still reports itself", (
   });
 
   it("run.errored survives too — a failed run is still reported as failed", async () => {
-    const dt = new Dunetrace({ bufferSize: 4, flushIntervalMs: 99_999 });
+    const dt = new Dunetrace({ endpoint: "http://localhost:8001", bufferSize: 4, flushIntervalMs: 99_999 });
     const noisy = dt.tool(async (_i: unknown) => "ok", "noisy");
 
     await expect(
@@ -275,7 +275,7 @@ describe("Dunetrace — a run that overflows the buffer still reports itself", (
   });
 
   it("a healthy run carries no dropped_events key at all", async () => {
-    const dt = new Dunetrace({ bufferSize: 1000, flushIntervalMs: 99_999 });
+    const dt = new Dunetrace({ endpoint: "http://localhost:8001", bufferSize: 1000, flushIntervalMs: 99_999 });
     await dt.run("agent", {}, async () => {});
     const buf = (dt as unknown as { _buffer: EventBuffer })._buffer;
     const completed = buf.drainAll().find((e) => e.event_type === "run.completed")!;

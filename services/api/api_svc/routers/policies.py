@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 from dunetrace.policies import (
     DEFAULT_MODE,
     DRY_RUN_MODE,
+    VALID_ACTIONS,
     VALID_MODES,
     PolicyConfigError,
     VALID_OPERATORS,
@@ -39,19 +40,7 @@ router = APIRouter(prefix="/v1/policies", tags=["Policies"])
 # engine's own operator table, so the two cannot disagree.
 _VALID_TRIGGERS = VALID_TRIGGERS
 _VALID_OPERATORS = VALID_OPERATORS
-_VALID_ACTIONS = {
-    "stop",
-    "switch_model",
-    "inject_prompt",
-    "log",
-    # Voice-agent actions (Phase 1.3)
-    "stop_current_tts",
-    "escalate_to_human",
-    "inject_recovery_prompt",
-    "slow_response_pace",
-    # Human-in-the-loop (Capability 2)
-    "require_approval",
-}
+_VALID_ACTIONS = VALID_ACTIONS
 
 
 class ConditionModel(BaseModel):
@@ -228,6 +217,7 @@ async def create(
         action=body.action.model_dump(exclude_none=True),
         priority=body.priority,
         enabled=body.enabled,
+        mode=body.mode,
     )
     await log_policy_audit(row["id"], "created", org_id, before=None, after=row)
     return row

@@ -95,7 +95,7 @@ Fourteen operators, whitelisted. No others. Each maps `<field> <operator>
 | `contains` | string/list contains | `{args.tags: {contains: "urgent"}}` | substring (string) or membership (list) |
 | `starts_with` | string prefix | `{args.customer_id: {starts_with: "cus_"}}` | value must be a string |
 | `ends_with` | string suffix | `{args.email: {ends_with: "@acme.com"}}` | value must be a string |
-| `matches` | regex match | `{args.id: {matches: "^ord_\\d+$"}}` | ReDoS-safe engine, 5 ms timeout; string values only |
+| `matches` | regex match | `{args.id: {matches: "^ord_\\d+$"}}` | Catastrophic patterns refused at load; string values only |
 | `exists` | field is present | `{args.discount: {exists: true}}` | value ignored (present even if `null`) |
 | `not_exists` | field is absent | `{args.approval_id: {not_exists: true}}` | value ignored |
 
@@ -197,8 +197,15 @@ gives the same result. No clock reads, no locale.
 - **`in` / `not_in` / `contains`**: membership using the same `eq` semantics
   (so `{args.code: {in: [200, 404]}}` matches the string `"404"`).
 - **`matches`**: regex against string values only. A non-string value is
-  `false` (never stringified). Patterns run on a ReDoS-safe engine with a 5 ms
-  timeout; a timeout is treated as no-match and logged.
+  `false` (never stringified). A pattern that can backtrack catastrophically
+  (a repeat inside a repeat, such as `(a+)+`, or a repeated alternation whose
+  branches can match the same text, such as `(a|aa)+`) is refused when the
+  policy is loaded, and by `POST /v1/policies`, because the check runs in the
+  agent's own thread on every guarded call. The core SDK has no dependencies,
+  so it matches with the standard library's `re`, which has no timeout. Install
+  `dunetrace[regex]` to also run patterns on the `regex` package with a 5 ms
+  timeout (treated as no-match and logged), which covers slow patterns the
+  load-time check lets through.
 
 ---
 
@@ -353,7 +360,8 @@ policy is rejected up front, never silently mis-fires:
 - **Empty `match` block or empty `or:` list** → rejected (an empty block would
   match unconditionally).
 - **Type mismatches** → `in`/`not_in` require a list; `starts_with`/`ends_with`
-  require a string; `matches` requires a valid regex (compile-checked at load).
+  require a string; `matches` requires a valid regex (compile-checked at load)
+  that the catastrophic-backtracking check accepts.
 
 A malformed remotely-fetched policy is skipped with a warning rather than
 breaking the whole policy load — the rest still apply.

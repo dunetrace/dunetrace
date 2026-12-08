@@ -28,7 +28,7 @@ from crewai import Agent, Crew, Task, Process
 from dunetrace import Dunetrace
 from dunetrace.integrations.crewai import DunetraceCrewCallback
 
-dt = Dunetrace()   # local dev, no API key needed
+dt = Dunetrace(endpoint="http://localhost:8001")   # local stack, no API key needed
 cb = DunetraceCrewCallback(dt, agent_id="my-crew", model="gpt-4o-mini")
 cb.install()        # registers global LLM + tool hooks
 

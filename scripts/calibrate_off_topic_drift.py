@@ -95,11 +95,11 @@ def _build_dataset(n_per_class: int):
     return drift + on_topic
 
 
-def _score_dataset(dataset, model_name):
+def _score_dataset(dataset, model_name, provider):
     from semantic_svc.evaluators.base import EvaluationInput
     from semantic_svc.evaluators.off_topic_drift import OffTopicDriftEvaluator
 
-    evaluator = OffTopicDriftEvaluator(provider="openai", model_name=model_name)
+    evaluator = OffTopicDriftEvaluator(provider=provider, model_name=model_name)
     scored = []
     for idx, (label, inp, out) in enumerate(dataset):
         result = evaluator.evaluate(EvaluationInput(input_text=inp, actual_output=out))
@@ -137,7 +137,13 @@ def _sweep(scored):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--n-per-class", type=int, default=50)
-    ap.add_argument("--model", default="gpt-4o-mini")
+    ap.add_argument(
+        "--provider",
+        default="openai",
+        choices=["openai", "anthropic", "mistral"],
+        help="Judge provider; the key check below accepts any of their keys",
+    )
+    ap.add_argument("--model", default=None, help="Default: the provider's evaluator default")
     ap.add_argument("--reanalyze", action="store_true")
     args = ap.parse_args()
 
@@ -153,12 +159,13 @@ def main():
         load_dotenv()
     except ImportError:
         pass
-    if not (os.getenv("OPENAI_API_KEY") or os.getenv("ANTHROPIC_API_KEY")):
-        sys.exit("No LLM API key — set OPENAI_API_KEY (or use --reanalyze).")
+    key_var = f"{args.provider.upper()}_API_KEY"
+    if not os.getenv(key_var):
+        sys.exit(f"No {key_var} for --provider {args.provider} (or use --reanalyze).")
 
     dataset = _build_dataset(args.n_per_class)
-    print(f"Scoring {len(dataset)} samples with {args.model}…")
-    scored = _score_dataset(dataset, args.model)
+    print(f"Scoring {len(dataset)} samples with {args.provider} {args.model or '(default model)'}…")
+    scored = _score_dataset(dataset, args.model, args.provider)
     cache.parent.mkdir(parents=True, exist_ok=True)
     cache.write_text(json.dumps(scored, indent=2))
     print(f"\nCached scores -> {cache}")

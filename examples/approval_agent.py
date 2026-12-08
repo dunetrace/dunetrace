@@ -21,7 +21,11 @@ import urllib.error
 
 from dunetrace import ApprovalDenied, Dunetrace
 
-dt = Dunetrace(api_key="dt_dev_test", api_url="http://localhost:8002")
+dt = Dunetrace(
+    endpoint="http://localhost:8001",  # ingest
+    api_key="dt_dev_test",
+    api_url="http://localhost:8002",  # Customer API
+)
 
 # Gate the wire_money tool behind human approval. A short timeout so this demo
 # doesn't block forever if nobody decides (fail-closed → ApprovalDenied).

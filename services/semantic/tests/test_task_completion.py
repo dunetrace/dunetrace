@@ -188,6 +188,40 @@ class TestTaskCompletionEvaluator(unittest.TestCase):
 
         self.assertIn(SingleTurnParams.TOOLS_CALLED, captured["evaluation_params"])
 
+    # Leaving TOOLS_CALLED out was not enough: GEval wrote its own steps from
+    # the rubric, which still asked for tool evidence, so a correct tool-free
+    # answer scored incomplete. The steps are fixed now, one set per case.
+
+    def _geval_kwargs(self, tools):
+        evaluator = self._build_evaluator()
+        fake = MagicMock(success=True, score=1.0, reason="", input_tokens=10, output_tokens=5)
+        captured = {}
+
+        def capture(*args, **kwargs):
+            captured.update(kwargs)
+            return fake
+
+        with patch("semantic_svc.evaluators.task_completion.GEval", side_effect=capture):
+            evaluator.evaluate(_run(tools_called=tools))
+        return captured
+
+    def test_steps_drop_tool_evidence_when_no_tools(self):
+        steps = " ".join(self._geval_kwargs([])["evaluation_steps"])
+        self.assertIn("called no tools", steps)
+        self.assertNotIn("Use the Tools Called", steps)
+
+    def test_steps_weigh_tools_when_there_are_some(self):
+        tools = [ToolCallData(name="book_flight", input_parameters={"dest": "Paris"}, output="ok")]
+        steps = " ".join(self._geval_kwargs(tools)["evaluation_steps"])
+        self.assertIn("Use the Tools Called", steps)
+
+    def test_correctness_and_topic_are_left_to_other_evaluators(self):
+        kwargs = self._geval_kwargs([])
+        steps = " ".join(kwargs["evaluation_steps"])
+        self.assertIn("wrong facts", steps)
+        self.assertIn("unrelated material", steps)
+        self.assertTrue(kwargs["rubric"])
+
 
 class TestTaskCompletionAgainstRealGEval(unittest.TestCase):
     """The mocked-GEval tests above cannot see this bug — a MagicMock metric

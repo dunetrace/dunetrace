@@ -438,12 +438,20 @@ class RunContext:
         latency_ms: int = 0,
         finish_reason: Optional[str] = "stop",
         output: Optional[str] = "",
-        output_length: int = 0,
+        output_length: Optional[int] = None,
         prompt_tokens: int = 0,
         error: Optional[str] = None,
         call_index: Optional[int] = None,
         instrumentation_degraded: Optional[str] = None,
     ) -> None:
+        # output_length defaults to the length of `output`, as the TypeScript
+        # SDK's does. A fixed default of 0 meant every manual caller that
+        # passed the text but not its length reported an empty response, and
+        # EMPTY_LLM_RESPONSE (plus FIRST_STEP_FAILURE on step one) fired on a
+        # real answer. Pass output_length explicitly when the text is omitted
+        # or truncated but the size is known.
+        if output_length is None:
+            output_length = len(output) if isinstance(output, str) else 0
         # Back-fill the LlmCall this response belongs to with response data.
         # prompt_tokens is optional — pass it when the count is only known after
         # the call (e.g. taken from the API response), overriding the estimate
@@ -977,19 +985,61 @@ class RunContext:
         self._emit(event, payload, advance=False)
         raise ApprovalDenied(tool_name, status, approval_id, note=note, decided_by=decided_by)
 
+    def _poll_approval(self, approval_id: int) -> Optional[Dict[str, Any]]:
+        """One status read. None when the read itself failed — a network blip,
+        a 5xx — which the wait loops treat as "still pending": they keep
+        polling until their deadline and then time out, which closes the gate.
+        Letting the urllib exception escape instead handed the agent an error
+        its ``except ApprovalDenied`` does not catch."""
+        try:
+            row = self._client._get_approval(approval_id)
+        except Exception as exc:
+            logger.warning(
+                "Dunetrace: could not read approval %s (%s: %s); still waiting, and the "
+                "gate stays closed",
+                approval_id,
+                type(exc).__name__,
+                exc,
+            )
+            return None
+        return row if isinstance(row, dict) else None
+
+    @staticmethod
+    def _approval_status(row: Optional[Dict[str, Any]]) -> str:
+        status = row.get("status") if row else None
+        return str(status) if status else "pending"
+
     def _resolve_timeout(self, tool_name: str, approval_id: int) -> None:
         """The SDK's deadline passed while still pending. Mark the approval
         timed-out — but a human decision may have landed in the gap between our
         last poll and now, so if the timeout write is rejected (409) we re-read
-        and honor the real decision instead of forcing a timeout over it."""
-        updated = self._client._decide_approval(approval_id, "timeout")
+        and honor the real decision instead of forcing a timeout over it.
+
+        Fails closed: if the write or the re-read fails, the gate times out
+        here anyway and ApprovalDenied is raised, never a transport error.
+        """
+        try:
+            updated = self._client._decide_approval(approval_id, "timeout")
+        except Exception as exc:
+            logger.warning(
+                "Dunetrace: could not record the timeout of approval %s (%s: %s); "
+                "denying the call anyway",
+                approval_id,
+                type(exc).__name__,
+                exc,
+            )
+            self._finish_approval(tool_name, approval_id, "timeout", None)
+            return
         if updated is None:
             # A human decision won the race. Re-read and honor it *with its
             # note* — the winning decision's note is the one that matters, and
             # the losing timeout write never stored one because the
             # status='pending' guard rejected the whole row.
-            row = self._client._get_approval(approval_id)
-            self._finish_approval(tool_name, approval_id, str(row["status"]), row)
+            row = self._poll_approval(approval_id)
+            status = self._approval_status(row)
+            if status == "pending":
+                status = "timeout"  # unreadable: fail closed
+            self._finish_approval(tool_name, approval_id, status, row)
         else:
             # Our own timeout won. Nobody decided, so there is no note by
             # construction — pass the row we got back rather than inventing one.
@@ -1009,8 +1059,8 @@ class RunContext:
         approval_id = self._begin_approval(tool_name, args, timeout_s)
         deadline = time.monotonic() + timeout_s
         while True:
-            row = self._client._get_approval(approval_id)
-            status = str(row["status"])
+            row = self._poll_approval(approval_id)
+            status = self._approval_status(row)
             if status != "pending":
                 self._finish_approval(tool_name, approval_id, status, row)
                 return
@@ -1033,8 +1083,8 @@ class RunContext:
         approval_id = self._begin_approval(tool_name, args, timeout_s)
         deadline = time.monotonic() + timeout_s
         while True:
-            row = self._client._get_approval(approval_id)
-            status = str(row["status"])
+            row = self._poll_approval(approval_id)
+            status = self._approval_status(row)
             if status != "pending":
                 self._finish_approval(tool_name, approval_id, status, row)
                 return
@@ -1145,13 +1195,29 @@ class RunContext:
             # only winner selection respects _triggered_policies. Without the
             # check a dry-run stop would take the unsampled path on each
             # subsequent tick and report six guaranteed firings for something
-            # enforcement would have done once. The intercept adds the key
-            # after this runs, so the first firing still gets the guarantee.
+            # enforcement would have done once.
             dry_run_firing = bool(
                 getattr(policy, "is_dry_run", False)
                 and fired
                 and policy.key not in self._triggered_policies
             )
+            if dry_run_firing:
+                # The engine never returns a dry-run policy as the winner, so
+                # this is where its firing is booked. Dedupe exactly as the
+                # enforcing path does, including the `log` exception: a verdict
+                # is a prediction of what enforcement would have done, and an
+                # enforcing stop fires once and ends the run. The approval gate
+                # is exempt for the same reason: enforcement gates every call
+                # to the tool, so each one is its own verdict.
+                would = (policy.action or {}).get("type", "log")
+                if would != "log" and policy.condition.get("trigger") != "before_tool_call":
+                    self._triggered_policies.add(policy.key)
+                logger.info(
+                    "Policy '%s' [DRY RUN] would have %s at step %d — not executed",
+                    policy.name,
+                    would,
+                    self.step,
+                )
 
             if not (log_on or ship_on or dry_run_firing):
                 return
@@ -1172,18 +1238,14 @@ class RunContext:
             bundle_stale, bundle_age = False, None
             engine = getattr(client, "_policy_engine", None)
             if engine is not None:
-                remote_configured = bool(
-                    getattr(client, "_ingest_url", "") and getattr(client, "_api_key", "")
-                )
+                remote_configured = bool(getattr(client, "_ingest_url", ""))
                 bundle_stale, bundle_age = engine.bundle_status(self.agent_id, remote_configured)
             # Same question for the detector configuration the signal pass
             # ran with — class defaults / an overdue copy read as stale.
             config_stale, config_age = False, None
             store = self._detector_config_store()
             if store is not None:
-                remote_configured = bool(
-                    getattr(client, "_ingest_url", "") and getattr(client, "_api_key", "")
-                )
+                remote_configured = bool(getattr(client, "_ingest_url", ""))
                 config_stale, config_age = store.bundle_status(self.agent_id, remote_configured)
             record = PolicyEvaluationRecord(
                 policy_name=policy.name,
@@ -1390,46 +1452,29 @@ class RunContext:
         context = self._build_eval_context(
             event={"type": event_type.value} if event_type is not None else None
         )
-        result = engine.evaluate(
+        decision = engine.decide(
             self.agent_id,
             metrics,
             self._triggered_policies,
             context,
             observer=self._policy_observer(),
         )
-        if result is None:
-            return
+        # Log policies first: they record, change nothing, and must still be on
+        # the event stream when the enforcing action below is a stop that
+        # raises out of this call. A log policy never competes with the
+        # enforcing winner (see PolicyEngine.decide); it used to, and one that
+        # matched once masked every enforcing policy at or below its priority
+        # for the rest of the run.
+        for policy, action in decision.logs:
+            self._apply_policy_action(policy, action, metrics)
+        if decision.enforce is not None:
+            policy, action = decision.enforce
+            self._apply_policy_action(policy, action, metrics)
 
-        policy, action = result
+    def _apply_policy_action(self, policy: Any, action: dict, metrics: Dict[str, Any]) -> None:
+        """Execute one fired policy's action and emit its policy.triggered."""
         action_type = action.get("type", "log")
         params = action.get("params") or {}
-
-        if getattr(policy, "is_dry_run", False):
-            # The condition matched and the action is known. Record what would
-            # have happened and return before anything happens.
-            #
-            # Deliberately before the policy.triggered emit: that event is an
-            # enforcement record other systems act on, and a dry-run policy
-            # must be invisible to everything except the verdict log.
-            #
-            # Dedupe exactly as the enforcing path does, including the `log`
-            # exception. A dry-run verdict is a prediction of what enforcement
-            # would have done, so it has to inherit enforcement's once-per-run
-            # semantics: an enforcing stop fires once and ends the run, and a
-            # dry-run stop that recorded a verdict on every subsequent matching
-            # step would report six firings for something that would really
-            # have happened once. The dashboard question is "how many runs
-            # would this have stopped", and that only reads correctly if the
-            # counts line up one-to-one with enforcement.
-            if action_type != "log":
-                self._triggered_policies.add(policy.key)
-            logger.info(
-                "Policy '%s' [DRY RUN] would have %s at step %d — not executed",
-                policy.name,
-                action_type,
-                self.step,
-            )
-            return
 
         # Emit a policy.triggered event for all action types
         self._emit(

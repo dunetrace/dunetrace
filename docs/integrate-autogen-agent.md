@@ -28,7 +28,7 @@ from autogen_ext.models.openai import OpenAIChatCompletionClient
 from dunetrace import Dunetrace
 from dunetrace.integrations.autogen import DunetraceAutoGenObserver
 
-dt       = Dunetrace()   # local dev, no API key needed
+dt       = Dunetrace(endpoint="http://localhost:8001")   # local stack, no API key needed
 observer = DunetraceAutoGenObserver(dt, agent_id="my-agent", model="gpt-4o-mini")
 
 async def main():

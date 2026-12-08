@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { Dunetrace, getCurrentRun } from "../src/client.js";
+import { Dunetrace, MissingEndpointError, getCurrentRun } from "../src/client.js";
+import { NoopBatchEmitter, type BatchEmitter } from "../src/emitters.js";
 import type { AgentEvent } from "../src/models.js";
 
 // ── Fetch mock ────────────────────────────────────────────────────────────────
@@ -488,7 +489,8 @@ describe("Dunetrace — emitAsJson mode", () => {
       return true;
     });
 
-    const dt = new Dunetrace({ endpoint: null as unknown as string, emitAsJson: true });
+    // NDJSON is a side channel; running without a backend is the emitter's call.
+    const dt = new Dunetrace({ emitter: new NoopBatchEmitter(), emitAsJson: true });
     await dt.run("agent", { model: "gpt-4o" }, async () => {});
     await dt.shutdown();
 
@@ -719,5 +721,69 @@ describe("Dunetrace.run() — parent_run_id auto-threading", () => {
     expect(started(events, "a").parent_run_id).toBeNull();
     expect(started(events, "b").parent_run_id).toBe(aId);
     expect(started(events, "c").parent_run_id).toBe(bId);
+  });
+});
+
+// ── Endpoint resolution: no default, fail loudly ──────────────────────────────
+//
+// There is no default endpoint. The SDK used to fall back to
+// http://localhost:8001, so an install with no backend running shipped into
+// nothing and the agent ran on as if observed.
+
+describe("Dunetrace — endpoint resolution", () => {
+  const KEYS = ["DUNETRACE_ENDPOINT", "DUNETRACE_DSN"] as const;
+  const saved: Record<string, string | undefined> = {};
+  beforeEach(() => { for (const k of KEYS) { saved[k] = process.env[k]; delete process.env[k]; } });
+  afterEach(() => {
+    for (const k of KEYS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+    vi.restoreAllMocks();
+  });
+
+  it("throws MissingEndpointError naming every fix when nothing is configured", () => {
+    let err: unknown = null;
+    try { new Dunetrace({ flushOnExit: false }); } catch (e) { err = e; }
+    expect(err).toBeInstanceOf(MissingEndpointError);
+    const msg = (err as Error).message;
+    expect(msg).toContain("DUNETRACE_ENDPOINT=http://localhost:8001");
+    expect(msg).toContain('new Dunetrace({ endpoint: "http://localhost:8001" })');
+    expect(msg).toContain("git clone https://github.com/dunetrace/dunetrace");
+    expect(msg).toContain("docker compose -f docker-compose.ghcr.yml up -d");
+    expect(msg).toContain("emitter");
+  });
+
+  it("an explicit empty endpoint throws and does not fall through to the env", () => {
+    process.env.DUNETRACE_ENDPOINT = "http://from-env:8001";
+    for (const empty of ["", "   "]) {
+      expect(() => new Dunetrace({ endpoint: empty, flushOnExit: false })).toThrow(MissingEndpointError);
+    }
+  });
+
+  it("uses DUNETRACE_ENDPOINT from the environment", async () => {
+    process.env.DUNETRACE_ENDPOINT = "http://from-env:8001/";
+    const dt = new Dunetrace({ flushOnExit: false });
+    expect((dt as unknown as { _ingestUrl: string })._ingestUrl).toBe("http://from-env:8001/v1/ingest");
+    await dt.shutdown();
+  });
+
+  it("a custom emitter needs no endpoint and still receives every batch", async () => {
+    const shipped: AgentEvent[] = [];
+    const emitter: BatchEmitter = { ship: async (batch) => { shipped.push(...batch); return true; } };
+    const dt = new Dunetrace({ emitter, flushOnExit: false, flushIntervalMs: 10 });
+    await dt.run("agent", {}, async (run) => { run.finalAnswer(); });
+    // The periodic drain, not just shutdown's flush, must reach the emitter
+    // (the suite runs on fake timers).
+    await vi.advanceTimersByTimeAsync(50);
+    expect(shipped.map((e) => e.event_type)).toContain("run.completed");
+    await dt.shutdown();
+  });
+
+  it("markDeploy without an endpoint says it was dropped and makes no request", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    const errSpy = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const dt = new Dunetrace({ emitter: new NoopBatchEmitter(), flushOnExit: false });
+    dt.markDeploy("agent", "v1");
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(errSpy.mock.calls.map((c) => String(c[0])).join("")).toContain("no ingest endpoint configured");
+    await dt.shutdown();
   });
 });

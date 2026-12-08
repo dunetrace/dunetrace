@@ -143,6 +143,15 @@ A decision that arrives after the SDK has already timed out is rejected — a la
 Slack click can't flip a recorded timeout into a grant. Conversely, if a human
 approves in the same instant the SDK's deadline passes, the human decision wins.
 
+The SDK records its own timeout through `POST /v1/approvals/{id}/timeout`, not
+the decision endpoint: the agent's key is `ingest`-only, so the decision
+endpoint refused it with 403, and the agent raised that error out of the
+gated call instead of `ApprovalDenied`. The timeout route accepts any key in
+the org because all it can do is close the gate. If recording the timeout
+fails anyway (network down, API unreachable), or polling the approval does,
+the SDK still raises `ApprovalDenied` with status `"timeout"`: an approval
+nobody could confirm is a denial.
+
 ---
 
 ## 4. Decision notes
@@ -247,7 +256,8 @@ get half a note attached to a recorded outcome.
 | `POST /v1/approvals` | Create a pending approval (the SDK does this) |
 | `GET /v1/approvals` | List this org's approvals (`?status=pending`) |
 | `GET /v1/approvals/{id}` | Poll one approval's status (the SDK does this) |
-| `POST /v1/approvals/{id}/decision` | Record `granted` / `denied` / `timeout`, with an optional `note` (≤2000 chars) and `decided_by` |
+| `POST /v1/approvals/{id}/decision` | Record `granted` / `denied` / `timeout`, with an optional `note` (≤2000 chars) and `decided_by`. Needs the `approve` scope |
+| `POST /v1/approvals/{id}/timeout` | Mark a pending approval timed out (the SDK does this at its deadline). Any key in the org; 409 if already decided |
 
 All are scoped to the org from your API key. `approval.requested`,
 `approval.granted`, `approval.denied`, and `approval.timeout` events are emitted

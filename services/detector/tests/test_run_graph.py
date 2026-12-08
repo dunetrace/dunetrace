@@ -143,7 +143,7 @@ class TestDelegationLoopEndToEnd(unittest.TestCase):
                 self.events.append(e)
 
         exp = _Cap()
-        c = Dunetrace(api_key="k", exporters=[exp])
+        c = Dunetrace(endpoint="http://localhost:8001", api_key="k", exporters=[exp])
         c._ship = lambda b: None
 
         # Agents A and B delegate back and forth: A->B->A->B->A (5 nested runs).

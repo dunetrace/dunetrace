@@ -23,6 +23,36 @@ import type { AgentEvent, ClientOptions, EventSink, RunOptions } from "./models.
 
 export { getCurrentRun };
 
+const LOCAL_INGEST = "http://localhost:8001";
+
+/** `new Dunetrace()` was built with nowhere to send events.
+ *
+ *  There is no default endpoint on purpose. The SDK used to fall back to
+ *  `http://localhost:8001`, so an install with no backend running, or one
+ *  whose environment never reached the process, shipped into nothing and the
+ *  agent ran on as if observed. A connection error gets debugged; silence gets
+ *  walked away from. Thrown from the constructor, before any agent code runs,
+ *  with the fix in the message. Same contract as the Python SDK. */
+export class MissingEndpointError extends Error {
+  constructor(dsnProblem = "") {
+    const lead = dsnProblem
+      ? `Dunetrace: DUNETRACE_DSN was set but could not be used (${dsnProblem}), and no other endpoint is configured.`
+      : "Dunetrace: no ingest endpoint configured, so events would go nowhere.";
+    super(
+      `${lead}\n` +
+      "Point it at your Dunetrace backend with one of:\n" +
+      `    export DUNETRACE_ENDPOINT=${LOCAL_INGEST}\n` +
+      `    new Dunetrace({ endpoint: "${LOCAL_INGEST}" })\n` +
+      "    export DUNETRACE_DSN=https://<api_key>@<host>   (endpoint and key in one value)\n" +
+      "No backend yet? Start one locally (needs Docker):\n" +
+      "    git clone https://github.com/dunetrace/dunetrace && cd dunetrace\n" +
+      "    docker compose -f docker-compose.ghcr.yml up -d\n" +
+      "To run without a backend, pass a custom `emitter`.",
+    );
+    this.name = "MissingEndpointError";
+  }
+}
+
 // ── Exit flush ────────────────────────────────────────────────────────────────
 //
 // A TypeScript agent that exits without calling `dt.shutdown()` used to ship
@@ -166,19 +196,26 @@ export class Dunetrace {
     const dsn = opts.dsn ?? process.env.DUNETRACE_DSN ?? "";
     let dsnEndpoint = "";
     let dsnKey = "";
+    let dsnProblem = "";
     if (dsn) {
       try {
         ({ endpoint: dsnEndpoint, apiKey: dsnKey } = parseDsn(dsn));
       } catch (err) {
-        process.stderr.write(`[dunetrace] ignoring DUNETRACE_DSN for host ${dsnHost(dsn)}: ${err instanceof Error ? err.message : String(err)}\n`);
+        dsnProblem = err instanceof Error ? err.message : String(err);
+        process.stderr.write(`[dunetrace] ignoring DUNETRACE_DSN for host ${dsnHost(dsn)}: ${dsnProblem}\n`);
       }
     }
-    const base      = (opts.endpoint ?? (process.env.DUNETRACE_ENDPOINT || dsnEndpoint || "http://localhost:8001")).replace(/\/$/, "");
-    this._ingestUrl = base + "/v1/ingest";
+    // `??`, not `||`, for the option: an explicit endpoint "" must not fall
+    // through to the environment. There is no default to fall back to (see
+    // MissingEndpointError). With a custom emitter the endpoint is optional;
+    // without one, only markDeploy() needs it, and it says so.
+    const base      = (opts.endpoint ?? (process.env.DUNETRACE_ENDPOINT || dsnEndpoint)).trim().replace(/\/$/, "");
+    if (!base && !opts.emitter) throw new MissingEndpointError(dsnProblem);
+    this._ingestUrl = base ? base + "/v1/ingest" : null;
     // Tell HTTP instrumentation to ignore our own traffic. Without this, shipping
     // a batch would emit a tool.called describing the ship, which buffers another
     // event, which ships — a feedback loop against our own ingest.
-    registerOwnEndpoint(base);
+    if (base) registerOwnEndpoint(base);
     this._apiKey    = opts.apiKey ?? (process.env.DUNETRACE_API_KEY || dsnKey || "");
     this._emitJson  = opts.emitAsJson ?? false;
     this._buffer     = new EventBuffer(opts.bufferSize ?? 10_000);
@@ -648,7 +685,15 @@ export class Dunetrace {
 
   /** Fire-and-forget deploy marker. Call from CI/CD or app startup. */
   markDeploy(agentId: string, version: string, meta: Record<string, unknown> = {}): void {
-    if (!this._ingestUrl) return;
+    if (!this._ingestUrl) {
+      // Only reachable with a custom emitter and no endpoint. Say so rather
+      // than drop the marker unannounced.
+      process.stderr.write(
+        `[dunetrace] markDeploy(${JSON.stringify(agentId)}) dropped — no ingest endpoint configured ` +
+        "(this client was built with an emitter and no endpoint)\n",
+      );
+      return;
+    }
     const base = this._ingestUrl.replace("/v1/ingest", "");
     const body = JSON.stringify({ api_key: this._apiKey, agent_id: agentId, version, meta });
     fetch(`${base}/v1/deploy`, {
@@ -791,7 +836,9 @@ export class Dunetrace {
   }
 
   private _drain(): void {
-    if (!this._ingestUrl) return;
+    // The emitter owns delivery, so this does not depend on _ingestUrl: a
+    // client built with a custom emitter and no endpoint still drains to it
+    // (flush() never checked either).
     const batch = this._buffer.drain(100);
     if (batch.length === 0) return;
     this._emitter.ship(batch).catch(() => {});

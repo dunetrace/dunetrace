@@ -209,19 +209,25 @@ async def ensure_semantic_schema() -> None:
 # ── Reads ──────────────────────────────────────────────────────────────────────
 
 
-async def fetch_unevaluated_runs(limit: int) -> list[dict]:
+async def fetch_unevaluated_runs(limit: int, structural_wait_secs: float = 600.0) -> list[dict]:
     """Completed or errored runs that the semantic worker hasn't made a sampling
-    decision for yet.
+    decision for yet, and that the detector has already processed.
 
-    Mirrors detector_svc.db.fetch_completed_runs's shape (same terminal events,
-    same "not yet in my tracking table" filter) but reads independently — this
-    service must not depend on detector_svc's processed_runs, since a run can
-    be structurally processed and semantically unprocessed at different times.
+    Sampling reads the run's structural signals, so it has to wait for the
+    detector to write them: a run is eligible once processed_runs shows the
+    detector processed it after its terminal event arrived (processed_runs is
+    migration-owned, so reading it is not a dependency on detector_svc's code).
+    Polling the events table alone let this worker see a run before the
+    detector did, read "no structural signal", and sample a failing run at
+    the 5% baseline instead of 100%, permanently, since the decision is
+    recorded once. After ``structural_wait_secs`` the run is eligible anyway,
+    so a stopped or backlogged detector delays evaluation rather than ending
+    it.
     """
     async with _pool.acquire() as conn:
         rows = await conn.fetch(
             """
-            SELECT DISTINCT ON (e.run_id)
+            SELECT DISTINCT ON (e.org_id, e.run_id)
                 e.run_id,
                 e.agent_id,
                 e.agent_version,
@@ -235,18 +241,28 @@ async def fetch_unevaluated_runs(limit: int) -> list[dict]:
                   SELECT 1 FROM semantic_processed_runs p
                   WHERE p.run_id = e.run_id AND p.org_id = e.org_id
               )
-            ORDER BY e.run_id, e.received_at ASC
+              AND (
+                  EXISTS (
+                      SELECT 1 FROM processed_runs pr
+                      WHERE pr.org_id = e.org_id
+                        AND pr.run_id = e.run_id
+                        AND pr.processed_at >= e.received_at
+                  )
+                  OR e.received_at < NOW() - make_interval(secs => $2)
+              )
+            ORDER BY e.org_id, e.run_id, e.received_at ASC
             LIMIT $1
             """,
             limit,
+            float(structural_wait_secs),
         )
     return [dict(r) for r in rows]
 
 
 async def has_structural_signal(org_id: str, run_id: str) -> bool:
-    """Whether detector_svc already wrote a structural failure_signals row for
-    this run. Used by the Phase 1.2 sampling engine's "100% of runs where
-    structural signals fired" rule.
+    """Whether detector_svc already wrote a live (non-shadow) structural
+    failure_signals row for this run. Used by the Phase 1.2 sampling engine's
+    "100% of runs where structural signals fired" rule.
 
     org_id is required, not optional: run_id is caller-supplied and collides
     across tenants, so unscoped this reports another org's structural failure
@@ -255,8 +271,12 @@ async def has_structural_signal(org_id: str, run_id: str) -> bool:
     org's row is the only one)."""
     async with _pool.acquire() as conn:
         return await conn.fetchval(
+            # Live signals only: a shadow detector is one whose precision is
+            # unvalidated, and it should not decide which runs get paid
+            # evaluation any more than it pages anyone.
             "SELECT EXISTS (SELECT 1 FROM failure_signals "
-            "WHERE run_id = $1 AND org_id = $2 AND source = 'structural')",
+            "WHERE run_id = $1 AND org_id = $2 AND source = 'structural' "
+            "AND shadow IS NOT TRUE)",
             run_id,
             org_id,
         )

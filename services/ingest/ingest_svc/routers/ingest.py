@@ -187,6 +187,35 @@ def _header_api_key(request: Request) -> str:
     return request.headers.get("X-Dunetrace-API-Key", "").strip()
 
 
+async def _sdk_fetch_org_id(request: Request, query_key: str, route: str, agent_id: str) -> str:
+    """Authenticate one of the SDK's two GET fetches and return its org_id.
+
+    The key comes from the header, or from the deprecated ``api_key`` query
+    param. With no key at all, a dev-mode backend serves the default org, as
+    /v1/ingest already did: org_id_for_key has always resolved an empty key to
+    it, but these routes refused one first, so a keyless quickstart SDK shipped
+    events and never received a policy or the server's detector thresholds.
+    Outside dev mode a missing key is a 401 naming the header.
+    """
+    from ingest_svc.config import settings
+
+    key = _header_api_key(request) or query_key
+    if not key and not settings.is_dev:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing API key. Provide it as 'Authorization: Bearer <key>'.",
+        )
+    if not _header_api_key(request) and query_key:
+        logger.warning(
+            "Deprecated: %s authenticated via api_key query param for "
+            "agent_id=%s. Query strings leak into access logs — send "
+            "'Authorization: Bearer <key>' instead.",
+            route,
+            agent_id,
+        )
+    return await _resolve_org_id(request, key)
+
+
 @router.get(
     "/v1/policies",
     summary="Fetch runtime policies for an agent (SDK-facing)",
@@ -208,20 +237,7 @@ async def get_policies(
     precedence when both are present. POST /v1/ingest is unaffected — it has
     always carried the key in the request body.
     """
-    key = _header_api_key(request) or api_key
-    if not key:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Missing API key. Provide it as 'Authorization: Bearer <key>'.",
-        )
-    if not _header_api_key(request) and api_key:
-        logger.warning(
-            "Deprecated: /v1/policies authenticated via api_key query param for "
-            "agent_id=%s. Query strings leak into access logs — send "
-            "'Authorization: Bearer <key>' instead.",
-            agent_id,
-        )
-    org_id = await _resolve_org_id(request, key)
+    org_id = await _sdk_fetch_org_id(request, api_key, "/v1/policies", agent_id)
     policies = await fetch_policies(agent_id, org_id)
     return {"policies": policies}
 
@@ -256,20 +272,7 @@ async def get_detector_config(
     baseline table — each degrades to its empty value so the SDK can fall
     back to defaults.
     """
-    key = _header_api_key(request) or api_key
-    if not key:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Missing API key. Provide it as 'Authorization: Bearer <key>'.",
-        )
-    if not _header_api_key(request) and api_key:
-        logger.warning(
-            "Deprecated: /v1/detector-config authenticated via api_key query param for "
-            "agent_id=%s. Query strings leak into access logs — send "
-            "'Authorization: Bearer <key>' instead.",
-            agent_id,
-        )
-    org_id = await _resolve_org_id(request, key)
+    org_id = await _sdk_fetch_org_id(request, api_key, "/v1/detector-config", agent_id)
     return await build_detector_config(org_id, agent_id, agent_version.strip() or None)
 
 

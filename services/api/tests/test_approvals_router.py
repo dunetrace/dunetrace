@@ -19,6 +19,7 @@ from api_svc.routers.approvals import (
     get_one_approval,
     list_org_approvals,
     post_approval_decision,
+    post_approval_timeout,
     post_create_approval,
 )
 
@@ -155,6 +156,55 @@ class TestDecision(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(HTTPException) as ctx:
                     await post_approval_decision(5, body, org_id="org")
         self.assertEqual(ctx.exception.status_code, 404)
+
+
+class TestTimeout(unittest.IsolatedAsyncioTestCase):
+    """POST /v1/approvals/{id}/timeout: the SDK marks its own wait expired. It
+    holds only an ingest key, which /decision (approve scope) rejects, so the
+    timeout used to 403 everywhere outside AUTH_MODE=dev."""
+
+    async def test_only_ever_writes_timeout(self):
+        with patch(
+            "api_svc.routers.approvals.set_approval_decision",
+            AsyncMock(return_value={"id": 5, "status": "timeout"}),
+        ) as mock_set:
+            result = await post_approval_timeout(5, org_id="org")
+        self.assertEqual(result["status"], "timeout")
+        kwargs = mock_set.call_args.kwargs
+        self.assertEqual(kwargs["new_status"], "timeout")
+        self.assertEqual(kwargs["org_id"], "org")
+        self.assertEqual(kwargs["decision_channel"], "sdk")
+        self.assertIsNone(kwargs["note"])
+
+    async def test_human_decided_first_is_409(self):
+        with patch("api_svc.routers.approvals.set_approval_decision", AsyncMock(return_value=None)):
+            with patch(
+                "api_svc.routers.approvals.get_approval",
+                AsyncMock(return_value={"id": 5, "status": "granted"}),
+            ):
+                with self.assertRaises(HTTPException) as ctx:
+                    await post_approval_timeout(5, org_id="org")
+        self.assertEqual(ctx.exception.status_code, 409)
+
+    async def test_missing_is_404(self):
+        with patch("api_svc.routers.approvals.set_approval_decision", AsyncMock(return_value=None)):
+            with patch("api_svc.routers.approvals.get_approval", AsyncMock(return_value=None)):
+                with self.assertRaises(HTTPException) as ctx:
+                    await post_approval_timeout(5, org_id="org")
+        self.assertEqual(ctx.exception.status_code, 404)
+
+    async def test_accepts_an_ingest_key(self):
+        """It is the one approval write an agent key may make, because it can
+        only close the gate. /decision keeps requiring approve."""
+        import inspect
+
+        from api_svc.routers import approvals
+
+        self.assertIn("require_org", inspect.getsource(approvals.post_approval_timeout))
+        self.assertNotIn("require_scope", inspect.getsource(approvals.post_approval_timeout))
+        self.assertIn(
+            'require_scope("approve")', inspect.getsource(approvals.post_approval_decision)
+        )
 
 
 if __name__ == "__main__":

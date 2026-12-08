@@ -91,7 +91,7 @@ account:
 # agent.py
 from dunetrace import Dunetrace
 
-dt = Dunetrace()
+dt = Dunetrace(endpoint="http://localhost:8001")   # the stack from step 1
 
 @dt.tool
 def web_search(query: str) -> list:

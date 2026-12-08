@@ -66,6 +66,44 @@ logger = logging.getLogger("dunetrace")
 
 _SDK_PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
 
+_LOCAL_INGEST = "http://localhost:8001"
+_START_BACKEND = (
+    "git clone https://github.com/dunetrace/dunetrace && cd dunetrace\n"
+    "    docker compose -f docker-compose.ghcr.yml up -d"
+)
+
+
+class MissingEndpointError(ValueError):
+    """``Dunetrace()`` was built with nowhere to send events.
+
+    There is no default endpoint on purpose. The SDK used to fall back to
+    ``http://localhost:8001``, so an install with no backend running, or one
+    whose environment never reached the process, shipped into nothing and the
+    agent ran on as if observed. A connection error gets debugged; silence
+    gets walked away from. Raised from the constructor, before any agent code
+    runs, with the fix in the message.
+    """
+
+
+def _missing_endpoint_message(dsn_problem: str) -> str:
+    lead = (
+        f"Dunetrace: DUNETRACE_DSN was set but could not be used ({dsn_problem}), "
+        "and no other endpoint is configured."
+        if dsn_problem
+        else "Dunetrace: no ingest endpoint configured, so events would go nowhere."
+    )
+    return (
+        f"{lead}\n"
+        "Point it at your Dunetrace backend with one of:\n"
+        f"    export DUNETRACE_ENDPOINT={_LOCAL_INGEST}\n"
+        f'    Dunetrace(endpoint="{_LOCAL_INGEST}")\n'
+        "    export DUNETRACE_DSN=https://<api_key>@<host>   (endpoint and key in one value)\n"
+        "No backend yet? Start one locally (needs Docker):\n"
+        f"    {_START_BACKEND}\n"
+        "To run without a backend, pass emitter=NoopBatchingEmitter() "
+        "(or ConsoleBatchingEmitter() to print events)."
+    )
+
 
 def _capture_caller_source_file() -> Optional[str]:
     """Phase 4.3 tier-2 source mapping: best-effort local file path of
@@ -244,7 +282,7 @@ class Dunetrace:
 
     Usage::
 
-        dt = Dunetrace()  # defaults to http://localhost:8001, no key required
+        dt = Dunetrace(endpoint="http://localhost:8001")  # the local stack; no key in dev
 
         with dt.run("my-agent", user_input=user_input, model="gpt-4o", tools=TOOLS) as run:
             run.llm_called("gpt-4o", prompt_tokens=150)
@@ -254,9 +292,14 @@ class Dunetrace:
 
         dt.shutdown()
 
-    Cloud::
+    A deployed backend with auth on::
 
-        dt = Dunetrace(api_key="dt_live_...", endpoint="https://ingest.dunetrace.com")
+        dt = Dunetrace(endpoint="https://ingest.example.com", api_key="dt_live_...")
+
+    Or leave both to the environment (``DUNETRACE_ENDPOINT`` +
+    ``DUNETRACE_API_KEY``, or ``DUNETRACE_DSN``) and call ``Dunetrace()``.
+    There is no default endpoint: with none configured the constructor raises
+    ``MissingEndpointError`` naming the fix.
     """
 
     def __init__(
@@ -331,28 +374,33 @@ class Dunetrace:
             and approval requests) are structured enough to redact by key;
             plain-text fields are capped, not redacted.
         """
-        # is not None, not `endpoint or ...` — an explicit endpoint="" is taken
-        # literally rather than silently falling back. To disable HTTP shipping,
-        # pass emitter=NoopBatchingEmitter() (see dunetrace.emitters); that's the
-        # one supported way to opt out, not a magic endpoint value.
         # A DSN carries endpoint and key in one value. Explicit arguments and
         # the dedicated env vars win over it, so an existing configuration is
         # never changed by adding one.
         _dsn = dsn if dsn is not None else os.environ.get("DUNETRACE_DSN", "")
-        _dsn_endpoint, _dsn_key = "", ""
+        _dsn_endpoint, _dsn_key, _dsn_problem = "", "", ""
         if _dsn:
             try:
                 _dsn_endpoint, _dsn_key = parse_dsn(_dsn)
             except ValueError as exc:
+                _dsn_problem = str(exc)
                 logger.warning(
                     "Dunetrace: ignoring DUNETRACE_DSN for host %s: %s", dsn_host(_dsn), exc
                 )
+        # `is not None`, not `endpoint or ...`: an explicit endpoint="" must not
+        # fall through to the environment. There is no default to fall back to
+        # (see MissingEndpointError). The one way to run without a backend is
+        # to pass an emitter — then the endpoint, if any, only serves remote
+        # policies, detector config and deploy markers, which go quiet without
+        # one (they check _ingest_url).
         _endpoint = (
             endpoint
             if endpoint is not None
-            else os.environ.get("DUNETRACE_ENDPOINT") or _dsn_endpoint or "http://localhost:8001"
-        )
-        self._ingest_url = _endpoint.rstrip("/") + "/v1/ingest"
+            else os.environ.get("DUNETRACE_ENDPOINT") or _dsn_endpoint
+        ).strip()
+        if not _endpoint and emitter is None:
+            raise MissingEndpointError(_missing_endpoint_message(_dsn_problem))
+        self._ingest_url = _endpoint.rstrip("/") + "/v1/ingest" if _endpoint else ""
         self._api_key = api_key or os.environ.get("DUNETRACE_API_KEY", "") or _dsn_key
         # Customer API base URL (port 8002 in local docker-compose) — a
         # different service from the ingest endpoint above (port 8001), not
@@ -719,16 +767,18 @@ class Dunetrace:
         # run start isn't delayed. Each has its own TTL/backoff; the thread is
         # started when either is due and each fetch re-checks for itself.
         try:
-            if (
-                self._ingest_url
-                and self._api_key
-                and (
-                    self._policy_engine.needs_fetch(agent_id)
-                    or self._detector_config_store.needs_fetch(agent_id)
-                )
+            # No API key is required here, as for /v1/ingest: a dev-mode
+            # backend (the quickstart) serves keyless callers, and a backend
+            # that needs a key answers 401, which the fetch logs and backs off.
+            if self._ingest_url and (
+                self._policy_engine.needs_fetch(agent_id)
+                or self._detector_config_store.needs_fetch(agent_id)
             ):
                 Thread(
-                    target=self._fetch_remote_config, args=(agent_id, version), daemon=True
+                    target=self._fetch_remote_config,
+                    args=(agent_id, version),
+                    name="dunetrace-remote-config",
+                    daemon=True,
                 ).start()
         except Exception:
             # Thread() can raise RuntimeError under thread exhaustion; policies
@@ -860,7 +910,7 @@ class Dunetrace:
 
             from dunetrace import Dunetrace
 
-            dt = Dunetrace(api_key="dt_live_...")
+            dt = Dunetrace()   # endpoint + key from DUNETRACE_ENDPOINT / DUNETRACE_API_KEY
             dt.init(agent_id="my-agent")
 
             # All OpenAI / Anthropic / httpx / requests calls are now tracked.
@@ -908,7 +958,7 @@ class Dunetrace:
 
         Usage::
 
-            dt = Dunetrace(api_key="dt_live_...")
+            dt = Dunetrace()   # endpoint + key from DUNETRACE_ENDPOINT / DUNETRACE_API_KEY
             dt.auto_instrument()   # patch all installed supported frameworks
 
             with dt.run("my-agent", user_input=query) as run:
@@ -932,6 +982,7 @@ class Dunetrace:
         agent_id: str = "*",
         priority: int = 100,
         enabled: bool = True,
+        mode: str = "enforcing",
     ) -> Policy:
         """
         Register a runtime policy that fires mid-run when the condition is met.
@@ -957,7 +1008,12 @@ class Dunetrace:
                           agent_id to scope the policy.
         :param priority:  Lower numbers fire first. Default 100.
         :param enabled:   Set to False to register but not activate.
+        :param mode:      ``"enforcing"`` (default) or ``"dry_run"``. A dry-run
+                          policy evaluates and records what it would have done
+                          (a ``policy.evaluated`` verdict) and executes nothing.
         :returns:         The Policy object (can be stored to mutate .enabled later).
+        :raises PolicyConfigError: for an invalid mode, or a condition that can
+                          never fire.
         """
         policy = Policy(
             name=name,
@@ -966,6 +1022,7 @@ class Dunetrace:
             agent_id=agent_id,
             priority=priority,
             enabled=enabled,
+            mode=mode,
         )
         self._policy_engine.add(policy)
         logger.debug(
@@ -1001,7 +1058,7 @@ class Dunetrace:
         * ``begin_fetch``/``end_fetch`` are the stampede guard, so two runs
           starting together still make one request.
         """
-        if not self._ingest_url or not self._api_key:
+        if not self._ingest_url:
             return
         engine = self._policy_engine
         if not engine.needs_fetch(agent_id):
@@ -1034,7 +1091,9 @@ class Dunetrace:
                     agent_id,
                     host,
                     type(exc).__name__,
-                    exc,
+                    # str(), not the exception: a handler that keeps records (pytest's,
+                    # a MemoryHandler) would keep its traceback, and through it this client.
+                    str(exc),
                     engine.fetch_backoff(streak),
                     streak,
                     "still enforcing the last loaded bundle"
@@ -1116,7 +1175,7 @@ class Dunetrace:
         detector class defaults (``TIER1_DETECTORS``). Either way the
         policy.evaluated payload says so via ``detector_config_stale``.
         """
-        if not self._ingest_url or not self._api_key:
+        if not self._ingest_url:
             return
         store = self._detector_config_store
         if not store.needs_fetch(agent_id):
@@ -1145,7 +1204,9 @@ class Dunetrace:
                     agent_id,
                     host,
                     type(exc).__name__,
-                    exc,
+                    # str(), not the exception: a handler that keeps records (pytest's,
+                    # a MemoryHandler) would keep its traceback, and through it this client.
+                    str(exc),
                     store.fetch_backoff(streak),
                     streak,
                     "still using the last configuration received"
@@ -1204,7 +1265,19 @@ class Dunetrace:
             if not isinstance(policies, list):
                 logger.warning("Dunetrace: ignoring policy cache %s: malformed", path)
                 return
-            self._policy_engine.load(policies, secret=self._policy_secret, agent_id=agent_id)
+            # The bundle's original fetch time, not now: a cached copy must
+            # never outrank a fresher bundle another agent already loaded
+            # (PolicyEngine._merge_remote takes wildcard policies from the
+            # freshest bucket). Unreadable means "older than anything".
+            fetched_at = cached.get("fetched_at")
+            if isinstance(fetched_at, bool) or not isinstance(fetched_at, (int, float)):
+                fetched_at = 0.0
+            self._policy_engine.load(
+                policies,
+                secret=self._policy_secret,
+                agent_id=agent_id,
+                loaded_at=float(fetched_at),
+            )
             logger.info(
                 "Dunetrace: primed %d cached remote policy(ies) for agent %r from %s; "
                 "bundle is stale until a fetch succeeds",
@@ -1513,6 +1586,13 @@ class Dunetrace:
         blocks the caller. Errors are logged at WARNING level and silently dropped.
         """
         if not self._ingest_url:
+            # Only reachable with a custom emitter and no endpoint: the deploy
+            # marker has nowhere to go. Say so rather than drop it unannounced.
+            logger.warning(
+                "Dunetrace: mark_deploy(%r) dropped — no ingest endpoint configured "
+                "(this client was built with emitter= and no endpoint).",
+                agent_id,
+            )
             return
         Thread(
             target=self._ship_deploy,
@@ -1643,15 +1723,26 @@ class Dunetrace:
             return json.loads(resp.read())
 
     def _decide_approval(self, approval_id: int, decision: str) -> Optional[dict]:
-        """Record a decision (the SDK uses this only to mark its own 'timeout').
-        Returns the updated approval, or None on a 409 — meaning a real human
-        decision won the race with our timeout, and the caller should re-read
-        and honor that instead."""
+        """Mark the SDK's own wait as timed out — the only decision the SDK
+        ever records. Returns the updated approval, or None on a 409, meaning
+        a human decision won the race with our timeout and the caller should
+        re-read and honour it instead.
+
+        Goes to /timeout, not /decision. /decision needs the ``approve`` scope,
+        which the agent's ingest key deliberately lacks (otherwise the agent
+        could grant its own gate), so the timeout write 403'd everywhere but
+        AUTH_MODE=dev. /timeout accepts any org key because the one transition
+        it can make, pending -> timeout, can only close the gate.
+        """
+        if decision != "timeout":
+            raise ValueError(
+                f"The SDK only records its own timeout, not {decision!r}: granting "
+                f"or denying needs an approve-scoped credential the agent must not hold."
+            )
         self._require_customer_api("request_approval()")
-        body = json.dumps({"decision": decision, "decision_channel": "sdk"}).encode()
         req = urllib.request.Request(
-            f"{self._api_url}/v1/approvals/{approval_id}/decision",
-            data=body,
+            f"{self._api_url}/v1/approvals/{approval_id}/timeout",
+            data=b"{}",
             method="POST",
             headers={
                 "Content-Type": "application/json",

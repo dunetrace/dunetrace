@@ -37,7 +37,11 @@ from dunetrace import Dunetrace
 
 # api_url points at the Customer API (:8002); the ingest endpoint is separate
 # and defaults correctly on its own.
-dt = Dunetrace(api_key="dt_dev_test", api_url="http://localhost:8002")
+dt = Dunetrace(
+    endpoint="http://localhost:8001",  # ingest
+    api_key="dt_dev_test",
+    api_url="http://localhost:8002",  # Customer API
+)
 
 
 def activate_voice_pack() -> None:

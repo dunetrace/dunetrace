@@ -101,7 +101,9 @@ export class HttpBatchEmitter implements BatchEmitter {
       const isConnRefused = msg.includes("ECONNREFUSED") || msg.includes("fetch failed");
       if (isConnRefused) {
         process.stderr.write(
-          `[dunetrace] Backend unreachable at ${this._ingestUrl} — is it running? (docker compose up -d)\n`,
+          `[dunetrace] Backend unreachable at ${this._ingestUrl} — is it running? To start one locally (needs Docker):\n` +
+          "    git clone https://github.com/dunetrace/dunetrace && cd dunetrace\n" +
+          "    docker compose -f docker-compose.ghcr.yml up -d\n",
         );
       } else {
         process.stderr.write(`[dunetrace] Failed to ship ${batch.length} events: ${err}\n`);

@@ -986,14 +986,14 @@ input[type=range]{accent-color:var(--orange);background:transparent}
     <div class="chart-card">
       <div class="drift-header">
         <div>
-          <div class="chart-title mono">TOKEN WASTE DRIFT — 24H VS 7-DAY BASELINE</div>
+          <div class="chart-title mono">TOKEN WASTE DRIFT — LAST 24H VS PRIOR DAILY AVERAGE</div>
           <div class="drift-delta" id="drift-delta-val" style="color:var(--chalk4)">computing…</div>
         </div>
         <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px">
           <span id="drift-badge" class="posture-badge ok" style="margin-bottom:2px">NORMAL</span>
           <div style="display:flex;gap:16px">
             <div class="drift-stat"><span class="drift-stat-lbl">24h wasted&nbsp;</span><span class="drift-stat-val" id="drift-current">—</span></div>
-            <div class="drift-stat"><span class="drift-stat-lbl">7d baseline&nbsp;</span><span class="drift-stat-val" id="drift-baseline">—</span></div>
+            <div class="drift-stat"><span class="drift-stat-lbl">daily avg&nbsp;</span><span class="drift-stat-val" id="drift-baseline">—</span></div>
             <div class="drift-stat"><span class="drift-stat-lbl">warn trigger&nbsp;</span><span class="drift-stat-val" id="drift-trigger">—</span></div>
           </div>
         </div>
@@ -1030,7 +1030,7 @@ input[type=range]{accent-color:var(--orange);background:transparent}
       </div>
       <div class="posture-rows">
         <div class="posture-row"><span class="posture-row-lbl">daily signals (24h)</span><span class="posture-row-val" id="posture-daily-sigs">—</span></div>
-        <div class="posture-row"><span class="posture-row-lbl">avg confidence</span><span class="posture-row-val" id="posture-avg-conf">—</span></div>
+        <div class="posture-row"><span class="posture-row-lbl">avg confidence (24h)</span><span class="posture-row-val" id="posture-avg-conf">—</span></div>
         <div class="posture-row"><span class="posture-row-lbl">false positive rate</span><span class="posture-row-val" id="posture-fp-rate" style="color:var(--green)">—</span></div>
       </div>
     </div>
@@ -1414,14 +1414,13 @@ input[type=range]{accent-color:var(--orange);background:transparent}
   <div class="sec-head"><span class="sec-title">Detector configuration</span></div>
   <div class="table-card" style="padding:1.5rem">
     <div style="font-family:'IBM Plex Mono',monospace;font-size:11px;color:var(--chalk3);line-height:1.9">
-      Detector thresholds are set in <code style="color:var(--chalk2)">detectors.yml</code> and loaded
-      by the detector worker at startup — restart it to apply a change.
+      Detector thresholds are set in <code style="color:var(--chalk2)">detectors.yml</code>. To apply a
+      change, restart both the detector and ingest services: the detector runs the server-side checks,
+      and ingest serves the same thresholds to SDKs for their in-process checks.
       <div style="color:var(--chalk4);margin-top:.75rem">
-        This page previously showed sliders for 3 of the 34 detectors. They persisted nowhere and the
-        preview beneath them never read their values, so it implied you were tuning detection when you
-        were not. Removed rather than left decorative. Per-agent overrides
-        (<code>confidence_floor</code>, <code>silenced</code>, <code>snoozed_until</code>) exist in
-        <code>agent_detector_overrides</code> but have no API route yet.
+        Per-agent overrides (<code>confidence_floor</code>, <code>silenced</code>,
+        <code>snoozed_until</code>) are stored in <code>agent_detector_overrides</code>, which has no
+        API route yet.
       </div>
     </div>
   </div>
@@ -1613,7 +1612,7 @@ input[type=range]{accent-color:var(--orange);background:transparent}
       </div>
     </div>
     <div style="font-family:'IBM Plex Mono',monospace;font-size:9px;color:var(--green);letter-spacing:2px;text-transform:uppercase;margin-bottom:.75rem">ACTION — …do this</div>
-    <div style="display:grid;grid-template-columns:1fr 1fr;gap:.75rem;margin-bottom:1.5rem">
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:.75rem;margin-bottom:1.25rem">
       <div>
         <div class="cfg-label">Action type</div>
         <select id="pf-action" class="cfg-input" style="width:100%" data-action="updatePolicyFormHints" data-on="change">
@@ -1626,6 +1625,15 @@ input[type=range]{accent-color:var(--orange);background:transparent}
       <div id="pf-param-wrap">
         <div class="cfg-label" id="pf-param-label" style="display:none">Model / Prompt text</div>
         <input id="pf-param" type="text" class="cfg-input" placeholder="" style="width:100%;display:none">
+      </div>
+    </div>
+    <div style="font-family:'IBM Plex Mono',monospace;font-size:9px;color:var(--chalk4);letter-spacing:2px;text-transform:uppercase;margin-bottom:.75rem">MODE</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:.75rem;margin-bottom:1.5rem">
+      <div>
+        <select id="pf-mode" class="cfg-input" style="width:100%">
+          <option value="enforcing">Enforcing (acts on live runs)</option>
+          <option value="dry_run">Dry run (records what it would do, acts on nothing)</option>
+        </select>
       </div>
     </div>
     <div style="display:flex;gap:.75rem;align-items:center">
@@ -2030,7 +2038,8 @@ let _healthScores  = {};   // { agent_id: {score, components, sample_runs} }
 let _tokenStats    = {};   // { agent_id: {windows:{1d,7d,30d}, waste_by_failure_type} }
 let _tokenWindow   = '7d'; // active time-window for token usage page
 let _tokenCostRate = null; // null = use per-model API costs; number = override $/1k tokens
-let _tokenStatsLoaded = false;
+let _tokenStatsLoaded = false;    // true once every agent's stats have ARRIVED
+let _tokenStatsLoading = null;    // the in-flight load, so callers share one
 let _allRuns       = [];   // flat list across agents
 let _allSigs       = [];   // live signals only
 let _allShadowSigs = [];   // shadow (not-yet-graduated) signals
@@ -2255,15 +2264,22 @@ async function loadHealthScores() {
 
 async function loadTokenStats() {
   if (_tokenStatsLoaded) return;
-  _tokenStatsLoaded = true;
-  await Promise.all(_agents.map(async a => {
-    try {
-      const ts = await apiFetch('/v1/agents/' + encodeURIComponent(a.agent_id) + '/token-stats');
-      if (ts) _tokenStats[a.agent_id] = ts;
-    } catch(e) { /* token stats optional */ }
-  }));
-  renderTokens();
-  updateCostSaved();  // Analytics avoidable-cost card reads _tokenStats
+  if (_tokenStatsLoading) return _tokenStatsLoading;
+  // The flag used to be set BEFORE the fetches, so a render in between saw
+  // "loaded" with no data and printed "$0.00 · no avoidable spend detected".
+  _tokenStatsLoading = (async () => {
+    await Promise.all(_agents.map(async a => {
+      try {
+        const ts = await apiFetch('/v1/agents/' + encodeURIComponent(a.agent_id) + '/token-stats');
+        if (ts) _tokenStats[a.agent_id] = ts;
+      } catch(e) { /* token stats optional */ }
+    }));
+    _tokenStatsLoaded  = true;
+    _tokenStatsLoading = null;
+    renderTokens();
+    updateCostSaved();  // Analytics avoidable-cost card reads _tokenStats
+  })();
+  return _tokenStatsLoading;
 }
 
 async function loadIssuesCounts() {
@@ -2325,9 +2341,12 @@ function renderTokens() {
 
   const setEl = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
   setEl('tok-total-tokens',    fmtTok(totalTok));
-  setEl('tok-total-runs-sub',  `${totalRunsAll} runs across ${allStats.length} agent${allStats.length !== 1 ? 's' : ''}`);
+  // run_count here is runs that made LLM calls (the API reads token events),
+  // not every run, so it is labelled as such rather than read against the
+  // Overview's run total.
+  setEl('tok-total-runs-sub',  `${totalRunsAll} runs with LLM calls across ${allStats.length} agent${allStats.length !== 1 ? 's' : ''}`);
   setEl('tok-failed-tokens',   fmtTok(failedTok));
-  setEl('tok-failed-sub',      `${fmtUsd(failedCost)} · ${failedRunsAll} failed run${failedRunsAll !== 1 ? 's' : ''} (${failedPct}% of tokens)`);
+  setEl('tok-failed-sub',      `${fmtUsd(failedCost)} · ${failedRunsAll} of those runs failed (${failedPct}% of tokens)`);
   setEl('tok-excess-tokens',   fmtTok(excessTok));
   setEl('tok-excess-sub',      `${fmtUsd(excessCost)} · ${excessPct}% of total — the avoidable spend`);
   setEl('tok-projected-cost',  fmtUsd(projCost));
@@ -2664,14 +2683,16 @@ function renderOverview() {
   const now24 = Date.now() / 1000;
   const cut24  = now24 - 86400;
   const cut48  = now24 - 172800;
+  // Without loaded data back to 48h ago the prior 24h is unknown, not zero.
+  const priorCovered = loadedHistoryStart() <= cut48;
   fl.innerHTML = sorted.map(([ft, cnt]) => {
     const color   = ftColor(ft);
     const sev     = ftSev(ft);
     const cur24   = _allSigs.filter(s => s.failure_type === ft && s.detected_at >= cut24).length;
     const prev24  = _allSigs.filter(s => s.failure_type === ft && s.detected_at >= cut48 && s.detected_at < cut24).length;
     const diff    = cur24 - prev24;
-    const trendColor = diff > 0 ? 'var(--red)' : diff < 0 ? 'var(--green)' : 'var(--chalk4)';
-    const trendTxt   = diff > 0 ? '↑ ' + diff : diff < 0 ? '↓ ' + Math.abs(diff) : '—';
+    const trendColor = !priorCovered ? 'var(--chalk4)' : diff > 0 ? 'var(--red)' : diff < 0 ? 'var(--green)' : 'var(--chalk4)';
+    const trendTxt   = !priorCovered ? '—' : diff > 0 ? '↑ ' + diff : diff < 0 ? '↓ ' + Math.abs(diff) : '—';
     const topAgent = _agents.reduce((best, a) => {
       const c = (a.failure_types||{})[ft] || 0;
       return c > (best?.cnt||0) ? {id: a.agent_id, cnt: c} : best;
@@ -2749,6 +2770,28 @@ function renderRuns() {
   document.getElementById('runs-tbody').innerHTML = sorted.length
     ? sorted.map(r => runRow(r)).join('')
     : '<tr><td colspan="11" class="loading">no runs in this period</td></tr>';
+}
+
+// The earliest moment the loaded data covers, fleet-wide. Before it, an empty
+// window means "not loaded", not "quiet". Each agent's runs are its newest
+// PER_AGENT_RUN_CAP and its signals its newest PER_AGENT_SIGNAL_CAP, so for an
+// agent at either cap nothing older than its oldest loaded row is here.
+// Comparisons against a prior period use this so a stack with one day of data
+// does not report every count as a rise from zero.
+function loadedHistoryStart() {
+  const now = Date.now() / 1000;
+  let start = _allRuns.length ? Math.min(..._allRuns.map(r => r.started_at)) : now;
+  _agents.forEach(a => {
+    const runs = a._runs || [];
+    if (runs.length >= PER_AGENT_RUN_CAP) {
+      start = Math.max(start, Math.min(...runs.map(r => r.started_at)));
+    }
+    const sigs = (a._signals || []).concat(a._shadowSignals || []);
+    if (sigs.length >= PER_AGENT_SIGNAL_CAP) {
+      start = Math.max(start, Math.min(...sigs.map(x => x.detected_at)));
+    }
+  });
+  return start;
 }
 
 // Whether a run failed, and how many live signals it has, according to the
@@ -3062,23 +3105,34 @@ function renderHeatmap() {
     countMap[s.agent_id][s.failure_type] = (countMap[s.agent_id][s.failure_type] || 0) + 1;
   });
 
-  // rows = failure types, cols = agents
-  const ftSet = new Set(fSigs.map(s => s.failure_type));
-  const fts = [...ftSet].sort();
+  // cols = the five agents with the most signals in the period. This was the
+  // first five of _agents in list order, so quiet agents could fill the grid
+  // while the noisiest were left out, and rows listed types only the hidden
+  // agents had, as rows of zeros.
+  const agentTotal = id => Object.values(countMap[id] || {}).reduce((a, b) => a + b, 0);
+  const visAgents = _agents
+    .filter(a => agentTotal(a.agent_id) > 0)
+    .sort((a, b) => agentTotal(b.agent_id) - agentTotal(a.agent_id))
+    .slice(0, 5);
+  const cols = visAgents.length;
 
-  if (!fts.length || !_agents.length) {
+  // rows = failure types the visible agents have
+  const fts = [...new Set(visAgents.flatMap(a => Object.keys(countMap[a.agent_id])))].sort();
+
+  if (!fts.length || !cols) {
     document.getElementById('heatmap-grid-wrap').innerHTML = '<div class="loading">no data yet</div>';
     return;
   }
-
-  const cols = Math.min(5, _agents.length); // show up to 5 agents
-  const visAgents = _agents.slice(0, cols);
 
   const gridCss = `grid-template-columns:160px repeat(${cols},1fr)`;
   let html = `<div class="heatmap-grid" style="${gridCss};display:grid;gap:1px;background:var(--wire);border-radius:6px;overflow:hidden">`;
   html += '<div class="hm-cell hm-head"></div>';
   visAgents.forEach(a => {
-    html += `<div class="hm-cell hm-head" title="${esc(a.agent_id)}">${esc(a.agent_id.split('-')[0])}</div>`;
+    // The full id, shortened from the end: split('-')[0] showed "sem" for
+    // every sem-* agent, so the columns could not be told apart.
+    const id = a.agent_id;
+    const short = id.length > 16 ? id.slice(0, 15) + '…' : id;
+    html += `<div class="hm-cell hm-head" title="${esc(id)}">${esc(short)}</div>`;
   });
   fts.forEach(ft => {
     html += `<div class="hm-cell hm-label">${ftLabel(ft)}</div>`;
@@ -3402,6 +3456,10 @@ function renderFocus() {
     events = events.slice(0, keep).concat([{ _gap: omitted }], events.slice(-keep));
   }
   const verdicts = _curRunData.dry_run_verdicts || [];
+  // An evaluator's reasoning is both the headline and an evidence key; listing
+  // it twice pushed the rest of the evidence below the fold.
+  const whySummary = evidenceSummary(sig);
+  const whyEvidence = Object.entries(sig.evidence || {}).filter(([, v]) => v !== whySummary);
 
   wrap.style.display = 'block';
   wrap.innerHTML = `
@@ -3413,9 +3471,9 @@ function renderFocus() {
       ).join('')}</div>` : ''}
     <div class="focus-why">
       <div class="focus-why-h mono">Why ${esc(sig.failure_type)} fired here</div>
-      <div class="focus-why-b">${esc(evidenceSummary(sig))}</div>
-      ${Object.keys(sig.evidence || {}).length ? `<div class="focus-ev mono">${
-        Object.entries(sig.evidence).slice(0, 8).map(([k, v]) =>
+      <div class="focus-why-b">${esc(whySummary)}</div>
+      ${whyEvidence.length ? `<div class="focus-ev mono">${
+        whyEvidence.slice(0, 8).map(([k, v]) =>
           `<span class="focus-evk">${esc(k)}</span> ${esc(typeof v === 'string' ? v : JSON.stringify(v))}`
         ).join('<br>')}</div>` : ''}
     </div>
@@ -4428,10 +4486,18 @@ function ftColor(ft) {
   return 'var(--blue)';
 }
 
+// The worst severity among this type's loaded signals. It used to be guessed
+// from the name (INJECTION → CRIT, LOOP → HIGH, anything else MED), so Top
+// failure patterns showed MED for types whose signals were CRITICAL.
 function ftSev(ft) {
-  if (ft.includes('INJECTION')) return { label:'CRIT', bg:'var(--purple-d)', fg:'var(--purple)' };
-  if (ft.includes('LOOP'))      return { label:'HIGH', bg:'var(--red-d)',    fg:'var(--red)'    };
-  return { label:'MED', bg:'var(--amber-d)', fg:'var(--amber)' };
+  const sigs = _allSigs.filter(s => s.failure_type === ft);
+  const sev = sigs.length ? topSev(sigs) : null;
+  return {
+    CRITICAL: { label:'CRIT', bg:'var(--purple-d)', fg:'var(--purple)' },
+    HIGH:     { label:'HIGH', bg:'var(--red-d)',    fg:'var(--red)'    },
+    MEDIUM:   { label:'MED',  bg:'var(--amber-d)',  fg:'var(--amber)'  },
+    LOW:      { label:'LOW',  bg:'var(--green-d)',  fg:'var(--green)'  },
+  }[sev] || { label:'—', bg:'transparent', fg:'var(--chalk4)' };
 }
 
 const FT_DESCRIPTIONS = {
@@ -4676,7 +4742,7 @@ function renderRiskTrend() {
   const MAX_H   = 64;
 
   if (totalEl) {
-    totalEl.textContent = total24 + ' signal' + (total24 !== 1 ? 's' : '') + ' today';
+    totalEl.textContent = total24 + ' signal' + (total24 !== 1 ? 's' : '') + ' in the last 24h';
   }
 
   // Bars
@@ -4733,9 +4799,17 @@ function updateTrendDeltas() {
 
   const label = windowSecs === 3600 ? 'vs last hour' : windowSecs === 86400 ? 'vs yesterday' : 'vs last week';
 
+  // No loaded data reaches back to the start of the prior period: its count
+  // is unknown, not zero ("+62 vs yesterday" on a stack started today).
+  const priorCovered = loadedHistoryStart() <= prevStart;
+
   function renderDelta(id, d) {
     const el = document.getElementById(id);
     if (!el) return;
+    if (!priorCovered) {
+      el.innerHTML = '<span class="delta-flat">— no data for the prior period</span>';
+      return;
+    }
     if (d.prev === 0 && d.cur === 0) {
       el.innerHTML = '<span class="delta-flat">— no baseline data</span>';
       return;
@@ -5132,36 +5206,38 @@ function wastedTok(runIds) {
 function renderDriftPanel() {
   const now    = Date.now() / 1000;
   const HOURS  = 24;
-  const SEC_7D = 7 * 86400;
+  const DAY    = 86400;
   const MAX_H  = 64;
+  const cut24  = now - DAY;
 
-  // Build set of run_ids that have at least one live signal
-  const sigRunIds = new Set(_allSigs.map(s => s.run_id));
+  // A run's tokens count as wasted when the SERVER says it had live signals
+  // (runHasSignals). Matching against loaded signals undercounted: _allSigs is
+  // capped on a different axis than _allRuns, the same defect runRow had.
+  const failed = _allRuns.filter(r => runHasSignals(r));
 
-  // Bucket wasted tokens (runs with signals) into 24 hourly slots
+  // Bucket wasted tokens into 24 hourly slots
   const hourWaste = Array(HOURS).fill(0);
-  _allRuns.forEach(r => {
-    if (!sigRunIds.has(r.run_id)) return;
+  failed.forEach(r => {
     const age = now - r.started_at;
     if (age < 0 || age >= HOURS * 3600) return;
     const idx = HOURS - 1 - Math.floor(age / 3600);
     if (idx >= 0 && idx < HOURS) hourWaste[idx] += realTok(r);
   });
-
-  // 7-day baseline: avg hourly token waste over last 7 days
-  const totalHours7d = SEC_7D / 3600;
-  let waste7d = 0;
-  _allRuns.forEach(r => {
-    if (!sigRunIds.has(r.run_id)) return;
-    const age = now - r.started_at;
-    if (age >= 0 && age < SEC_7D) waste7d += realTok(r);
-  });
-  const baselineHrAvg = waste7d / totalHours7d;
-
-  // 24h total wasted tokens
   const waste24h = hourWaste.reduce((a, b) => a + b, 0);
-  // baseline 24h equivalent
-  const baseline24h = baselineHrAvg * HOURS;
+
+  // Baseline: the average day BEFORE the last 24h, over the history actually
+  // loaded (loadedHistoryStart). It used to be the 7d total, current 24h
+  // included, divided by 7 full days, so a stack with one day of data always
+  // read +600% and WARNING ZONE.
+  const baseStart = Math.max(now - 7 * DAY, loadedHistoryStart());
+  const baseDays  = (cut24 - baseStart) / DAY;
+  let wasteBase = 0;
+  failed.forEach(r => {
+    if (r.started_at >= baseStart && r.started_at < cut24) wasteBase += realTok(r);
+  });
+  // At least one full day of history before the current window, or no baseline.
+  const baseline24h   = baseDays >= 1 ? wasteBase / baseDays : null;
+  const baselineHrAvg = baseline24h != null ? baseline24h / HOURS : 0;
 
   const deltaEl = document.getElementById('drift-delta-val');
   const badgeEl = document.getElementById('drift-badge');
@@ -5169,24 +5245,28 @@ function renderDriftPanel() {
   const baseEl  = document.getElementById('drift-baseline');
   const trigEl  = document.getElementById('drift-trigger');
 
-  if (baseline24h > 0 || waste24h > 0) {
+  if (baseline24h == null) {
+    if (deltaEl) deltaEl.innerHTML = waste24h > 0
+      ? '<span style="color:var(--chalk4)">no baseline yet: needs a day of history before the last 24h</span>'
+      : '<span style="color:var(--chalk4)">no wasted-token data yet</span>';
+    if (curEl)   curEl.textContent  = fmtTok(waste24h);
+    if (baseEl)  baseEl.textContent = '—';
+    if (trigEl)  trigEl.textContent = '—';
+    if (badgeEl) { badgeEl.className = 'posture-badge ok'; badgeEl.textContent = waste24h > 0 ? 'NO BASELINE' : 'NORMAL'; }
+  } else {
     const diff = waste24h - baseline24h;
-    const pct  = baseline24h > 0 ? diff / baseline24h * 100 : (waste24h > 0 ? 100 : 0);
-    const sign = diff > 0 ? '+' : '';
+    const sign = diff > 0 ? '+' : diff < 0 ? '−' : '';
     const col  = diff > 0 ? 'var(--red)' : diff < 0 ? 'var(--green)' : 'var(--chalk4)';
+    const span = Math.min(6, Math.floor(baseDays)) + 'd';
+    // No percentage against a zero baseline: any waste is an infinite increase.
+    const pctTxt = baseline24h > 0 ? ' / ' + sign + Math.abs(diff / baseline24h * 100).toFixed(1) + '%' : '';
     if (deltaEl) deltaEl.innerHTML =
-      `<span style="color:${col}">${sign}${fmtTok(Math.abs(diff))} / ${sign}${pct.toFixed(1)}% vs 7d baseline</span>`;
-    const isWarn = pct > 20;
+      `<span style="color:${col}">${sign}${fmtTok(Math.abs(diff))}${pctTxt} vs prior ${span} average</span>`;
+    const isWarn = waste24h > baseline24h * 1.2 && waste24h > 0;
     if (badgeEl) { badgeEl.className = 'posture-badge ' + (isWarn ? 'warn' : 'ok'); badgeEl.textContent = isWarn ? 'WARNING ZONE' : 'NORMAL'; }
     if (curEl)  curEl.textContent  = fmtTok(waste24h);
     if (baseEl) baseEl.textContent = fmtTok(Math.round(baseline24h));
     if (trigEl) trigEl.textContent = fmtTok(Math.round(baseline24h * 1.2));
-  } else {
-    if (deltaEl) deltaEl.innerHTML = '<span style="color:var(--chalk4)">no wasted-token data yet</span>';
-    if (curEl)   curEl.textContent  = '0 tokens';
-    if (baseEl)  baseEl.textContent = '—';
-    if (trigEl)  trigEl.textContent = '—';
-    if (badgeEl) { badgeEl.className = 'posture-badge ok'; badgeEl.textContent = 'NORMAL'; }
   }
 
   // Sparkline bars
@@ -5199,7 +5279,7 @@ function renderDriftPanel() {
   barsEl.innerHTML = '';
   hourWaste.forEach((waste, i) => {
     const h   = waste === 0 ? 2 : Math.max(4, Math.round((waste / maxVal) * MAX_H));
-    const isAbove = waste > baselineHrAvg * 1.2;
+    const isAbove = baseline24h != null && waste > baselineHrAvg * 1.2;
     const isCur   = i === HOURS - 1;
     const bg  = waste === 0 ? 'var(--s2)' : isAbove ? 'rgba(229,62,62,0.28)' : 'rgba(46,184,114,0.22)';
     const brd = waste === 0 ? 'var(--wire)'
@@ -5212,6 +5292,7 @@ function renderDriftPanel() {
   });
 
   // Baseline dashed line position
+  if (lineEl && !(baselineHrAvg > 0)) lineEl.style.display = 'none';
   if (lineEl && baselineHrAvg > 0) {
     const pxFromBottom = Math.max(4, Math.round((baselineHrAvg / maxVal) * MAX_H));
     lineEl.style.display = 'block';
@@ -5227,7 +5308,9 @@ function renderPostureGauge() {
   const cut24  = now - 86400;
   const recent = _allSigs.filter(s => s.detected_at >= cut24);
   const daily  = recent.length;
-  const avgConf = _allSigs.length ? _allSigs.reduce((a, s) => a + s.confidence, 0) / _allSigs.length : 0;
+  // Same 24h population as the count beside it; it averaged every loaded
+  // signal of all time while the row above counted the last 24h.
+  const avgConf = recent.length ? recent.reduce((a, s) => a + s.confidence, 0) / recent.length : null;
 
   // The needle used to BE avgConf, so a fleet with one low-confidence signal
   // and a fleet with two hundred CRITICALs pointed to the same place — volume
@@ -5249,7 +5332,7 @@ function renderPostureGauge() {
     dailyEl.style.color = daily >= 10 ? 'var(--red)' : daily >= 5 ? 'var(--amber)' : 'var(--chalk2)';
   }
   if (confEl) {
-    confEl.textContent = avgConf.toFixed(2);
+    confEl.textContent = avgConf == null ? '—' : avgConf.toFixed(2);
     confEl.style.color = norm >= 0.75 ? 'var(--red)' : norm >= 0.5 ? 'var(--amber)' : 'var(--chalk2)';
   }
   // Was hardcoded to a green '0%'. A fabricated number sitting beside real ones
@@ -5514,7 +5597,7 @@ async function loadDryRunSummary(policyId, days) {
   const win = days || 14;
   try {
     const s = await apiFetch(`/v1/policies/${policyId}/dry-run-summary?days=${win}`);
-    el.innerHTML = renderDryRunSummary(s);
+    el.innerHTML = renderDryRunSummary(s) + promotionNote(_policies.find(p => p.id === policyId));
   } catch (e) {
     el.innerHTML = `<div class="dryrun-loading mono">Could not load dry-run verdicts: ${esc(e.message)}</div>`;
   }
@@ -5550,8 +5633,22 @@ function renderDryRunSummary(s) {
       ).join(' · ')}</span></div>` : ''}`;
 }
 
+// The API reports what a policy will do once it enforces (`enforcement`). For
+// a dry-run policy that is the promotion outcome, and `degraded` means an
+// unsigned enforcing action: every SDK downgrades it to log-only, so promoting
+// it records and acts on nothing. Said here, before the click, not after.
+function promotionNote(p) {
+  if (!p || p.enforcement !== 'degraded') return '';
+  return `<div class="dryrun-row mono" style="color:var(--orange)"><span class="dryrun-k">If promoted</span>
+    <span class="dryrun-v">${esc(p.enforcement_reason || '')}</span></div>`;
+}
+
 async function promotePolicy(id, name) {
-  if (!confirm(`Promote "${name}" to enforcing?\n\nIt will start acting on live runs. Its dry-run history is kept.`)) return;
+  const p = _policies.find(x => x.id === id);
+  const outcome = p && p.enforcement === 'degraded'
+    ? 'It is unsigned, so every SDK will downgrade it to log-only: it will record, not act.'
+    : 'It will start acting on live runs.';
+  if (!confirm(`Promote "${name}" to enforcing?\n\n${outcome} Its dry-run history is kept.`)) return;
   try {
     await apiPut(`/v1/policies/${id}`, { mode: 'enforcing' });
     await loadAndRenderPolicies();
@@ -5583,6 +5680,7 @@ function openPolicyForm(policy) {
   document.getElementById('pf-value').value   = policy?.condition?.value     ?? '';
   document.getElementById('pf-action').value  = policy?.action?.type         || 'stop';
   document.getElementById('pf-param').value   = policy?.action?.params?.model || policy?.action?.params?.prompt || '';
+  document.getElementById('pf-mode').value    = policy?.mode === 'dry_run' ? 'dry_run' : 'enforcing';
   document.getElementById('pf-error').textContent = '';
   document.getElementById('policy-form-wrap').style.display = 'block';
   updatePolicyFormHints();
@@ -5642,6 +5740,7 @@ async function submitPolicyForm() {
   const rawVal  = document.getElementById('pf-value').value.trim();
   const action  = document.getElementById('pf-action').value;
   const param   = document.getElementById('pf-param').value.trim();
+  const mode    = document.getElementById('pf-mode').value;
   const errEl   = document.getElementById('pf-error');
   errEl.textContent = '';
 
@@ -5659,6 +5758,7 @@ async function submitPolicyForm() {
     agent_id: agentId,
     condition: { trigger, operator, value },
     action: { type: action, params: param ? (action === 'switch_model' ? {model: param} : {prompt: param}) : undefined },
+    mode,
   };
 
   try {
@@ -7672,14 +7772,28 @@ function computeIncidents() {
     groups[key].allSigs.push(s);
   });
 
+  // An agent at PER_AGENT_SIGNAL_CAP has only its newest signals loaded. When
+  // the oldest of them is inside the last 14 days, its prior week is unknown,
+  // not empty: every one of its incidents used to read "new this week" and
+  // rank as HIGH. A fresh install is different, its patterns really are new.
+  const priorUnknown = new Set();
+  _agents.forEach(a => {
+    const sigs = (a._signals || []).concat(a._shadowSignals || []);
+    if (sigs.length >= PER_AGENT_SIGNAL_CAP && Math.min(...sigs.map(x => x.detected_at)) > cut14) {
+      priorUnknown.add(a.agent_id);
+    }
+  });
+
   return Object.values(groups)
     .filter(g => g.thisSigs.length > 0)
     .map(g => {
       const thisN = g.thisSigs.length;
       const lastN = g.prevSigs.length;
       const ratio = lastN > 0 ? thisN / lastN : null;
-      const isNew = lastN === 0;
-      const trend = isNew ? 'new'
+      const unknownPrior = priorUnknown.has(g.agent_id);
+      const isNew = lastN === 0 && !unknownPrior;
+      const trend = unknownPrior ? 'unknown'
+        : isNew ? 'new'
         : ratio >= 3    ? 'spike'
         : ratio > 1.15  ? 'rising'
         : ratio < 0.85  ? 'resolving'
@@ -7693,7 +7807,8 @@ function computeIncidents() {
 
       const sevClass = sevLabel.toLowerCase();
 
-      const deltaLabel = isNew ? 'new this week'
+      const deltaLabel = unknownPrior ? 'prior week not loaded'
+        : isNew ? 'new this week'
         : trend === 'resolving' ? '↓ ' + Math.round((1 - ratio) * 100) + '% vs last week'
         : ratio !== null && ratio > 1 ? '↑ ' + ratio.toFixed(1) + '× this week'
         : lastN === 0 ? 're-emerging' : 'stable';
@@ -7711,7 +7826,7 @@ function computeIncidents() {
       // path it already took for signals stored before those fields existed.
       const evSummary = evidenceSummary(latestSig) || '';
 
-      const urgency = (trend === 'spike' ? 4 : trend === 'new' ? 3 : trend === 'rising' ? 2 : trend === 'stable' ? 1 : 0)
+      const urgency = (trend === 'spike' ? 4 : trend === 'new' ? 3 : trend === 'rising' ? 2 : (trend === 'stable' || trend === 'unknown') ? 1 : 0)
                     * 1000 + thisN;
 
       return { agent_id: g.agent_id, failure_type: g.failure_type, trend, sevLabel, sevClass, deltaLabel, thisN, lastN, ratio, cost, firstTs, evSummary, runIds, urgency, sev };
@@ -7727,6 +7842,14 @@ function signalPolicyCovers(p, failureType, agentId) {
     && p.condition?.trigger === 'signal'
     && p.condition?.value === failureType
     && (p.agent_id === agentId || p.agent_id === '*');
+}
+
+// Failure types a runtime policy can act on, from the API's per-signal flag.
+// A signal policy runs in the agent process, so it only sees the SDK's in-path
+// detectors: offering one for a semantic finding, a server-only detector or a
+// custom detector created a policy that never fires (the API now refuses it).
+function policyEnforceableTypes() {
+  return new Set(_allSigs.filter(s => s.policy_enforceable).map(s => s.failure_type));
 }
 
 function renderIncidents() {
@@ -7763,6 +7886,7 @@ function renderIncidents() {
     return;
   }
 
+  const enforceable = policyEnforceableTypes();
   el.innerHTML = incidents.slice(0, 8).map(inc => {
     const ft = inc.failure_type;
     const narrative = inc.evSummary
@@ -7775,7 +7899,9 @@ function renderIncidents() {
       : '<div class="inc-narrative">' + esc(firstSeen) + ' ' + inc.runIds.length + ' run' + (inc.runIds.length !== 1 ? 's' : '') + ' affected.' + (inc.cost > 0.005 ? ' ~' + fmtUsd(inc.cost) + ' wasted.' : '') + '</div>';
 
     const policyActive = _policies.some(p => signalPolicyCovers(p, ft, inc.agent_id));
-    const policyBtn  = policyActive
+    const policyBtn  = !enforceable.has(ft)
+      ? '<span class="inc-btn" style="opacity:.6;cursor:default" title="Found after the run ends, so no runtime policy can act on it">No runtime policy</span>'
+      : policyActive
       ? '<button class="inc-btn inc-btn-primary" ' + actionAttrs('navTo', 'policies') + '>✓ Policy active</button>'
       : '<button class="inc-btn" ' + actionAttrs('enablePolicyFromIncident', ft, inc.agent_id) + '>+ Create policy</button>';
 
@@ -7823,10 +7949,13 @@ function renderIncidentPanels(incidents) {
   // which this page doesn't load. Counting detections as "prevented" also read
   // backwards: the number grew as the agent got worse.
   const activePolicies = _policies.filter(p => p.enabled && p.condition?.trigger === 'signal');
+  const enforceable = policyEnforceableTypes();
   const coveredRuns = new Set();
   const coveredByType = {};
   _allSigs.forEach(s => {
     if (s.detected_at < cut7) return;
+    // A policy stored before the API refused them can name a type it never sees.
+    if (!enforceable.has(s.failure_type)) return;
     // Respect agent scoping — a policy on agent A says nothing about agent B.
     if (!activePolicies.some(p => signalPolicyCovers(p, s.failure_type, s.agent_id))) return;
     coveredRuns.add(s.run_id);
@@ -7839,6 +7968,7 @@ function renderIncidentPanels(incidents) {
 
   // NEXT BEST ACTION — top non-resolving incident with no active policy
   const topNoPolicy = incidents.find(i => i.trend !== 'resolving'
+    && enforceable.has(i.failure_type)
     && !_policies.some(p => signalPolicyCovers(p, i.failure_type, i.agent_id)));
 
   let coveredPanel = '';

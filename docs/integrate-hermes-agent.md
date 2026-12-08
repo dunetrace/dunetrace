@@ -29,7 +29,7 @@ from run_agent import AIAgent
 from dunetrace import Dunetrace
 from dunetrace.integrations.hermes import DunetraceHermesPlugin
 
-dt = Dunetrace()   # local dev, no API key needed
+dt = Dunetrace(endpoint="http://localhost:8001")   # local stack, no API key needed
 plugin = DunetraceHermesPlugin(dt, agent_id="my-agent", model="hermes-3-llama-3.1-70b")
 plugin.attach()   # registers hooks with the Hermes global PluginManager, once per process
 

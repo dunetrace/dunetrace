@@ -3,8 +3,8 @@ Runs that start and end without dt.run(): the DSN, implicit runs and how they
 close (idle, explicit run, process exit, crash), the crash hooks, and the
 framework entry points that open exact runs.
 
-No network: every client is built with endpoint=None and events are read off
-the client's _emit.
+No network: every client is built with an endpoint nothing listens on
+(_DEAD_ENDPOINT) and events are read off the client's _emit.
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ import types
 import unittest
 from unittest.mock import patch
 
-from dunetrace import Dunetrace, get_current_run
+from dunetrace import Dunetrace, MissingEndpointError, get_current_run
 from dunetrace import implicit as impl
 from dunetrace.auto import _PATCHED, _patch_fastapi, _patch_flask, _patch_langgraph_entry
 from dunetrace.context import _current_run
@@ -46,8 +46,16 @@ def _restore_pristine_langgraph():
     _PATCHED.discard("langgraph")
 
 
+_DEAD_ENDPOINT = "http://127.0.0.1:9"
+
+
 def _client(**kw) -> Dunetrace:
-    return Dunetrace(endpoint=None, **kw)
+    # _Base clears every DUNETRACE_* variable, and there is no default endpoint.
+    # The same dead port conftest.py gives the rest of the suite. This used to
+    # be the quickstart's localhost:8001, so every run of this file shipped its
+    # runs (agents "a", "planner", "__main__.py", ...) into whatever dev stack
+    # was up, where they showed as real incidents on the dashboard.
+    return Dunetrace(endpoint=_DEAD_ENDPOINT, **kw)
 
 
 def _capture(client: Dunetrace) -> list:
@@ -124,11 +132,24 @@ class TestDsn(_Base):
         finally:
             c.shutdown(timeout=1)
 
-    def test_malformed_dsn_is_ignored_with_defaults_kept(self):
-        c = Dunetrace(dsn="https://ingest.example.com")  # no key
+    def test_malformed_dsn_alone_raises_and_says_why(self):
+        # No silent fallback: a DSN that cannot be used leaves no endpoint, and
+        # the error names the DSN's problem — never the DSN itself (it holds
+        # the key).
+        with self.assertLogs("dunetrace", level="WARNING"):
+            with self.assertRaises(MissingEndpointError) as cm:
+                Dunetrace(dsn="https://ingest.example.com")  # no key
+        self.assertIn("DUNETRACE_DSN was set but could not be used", str(cm.exception))
+        self.assertIn("no api key", str(cm.exception))
+
+    def test_malformed_dsn_is_ignored_when_an_endpoint_is_set(self):
+        os.environ["DUNETRACE_ENDPOINT"] = "http://localhost:9002"
+        with self.assertLogs("dunetrace", level="WARNING") as logs:
+            c = Dunetrace(dsn="https://dt_secret@")
         try:
-            self.assertEqual(c._ingest_url, "http://localhost:8001/v1/ingest")
+            self.assertEqual(c._ingest_url, "http://localhost:9002/v1/ingest")
             self.assertEqual(c._api_key, "")
+            self.assertNotIn("dt_secret", "\n".join(logs.output))
         finally:
             c.shutdown(timeout=1)
 

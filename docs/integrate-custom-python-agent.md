@@ -30,7 +30,7 @@ Save as `agent.py` and run it. No API key and no LLM account needed:
 # agent.py
 from dunetrace import Dunetrace
 
-dt = Dunetrace()  # local dev, no API key needed
+dt = Dunetrace(endpoint="http://localhost:8001")  # local stack, no API key needed
 dt.init()         # patch installed LLM/HTTP clients so their calls are recorded
 
 @dt.tool
@@ -149,7 +149,7 @@ The Python SDK reads `DUNETRACE_API_KEY` and `DUNETRACE_API_URL` from the
 environment, so the usual production wiring needs no key in code:
 
 ```python
-dt = Dunetrace()   # endpoint + api_key from DUNETRACE_API_URL / DUNETRACE_API_KEY
+dt = Dunetrace()   # endpoint + api_key from DUNETRACE_ENDPOINT / DUNETRACE_API_KEY
 ```
 
 Passing them explicitly also works:
@@ -269,7 +269,7 @@ One line — each HTTP request becomes one agent run.
 from dunetrace import Dunetrace, DunetraceASGIMiddleware
 from fastapi import FastAPI
 
-dt = Dunetrace()
+dt = Dunetrace(endpoint="http://localhost:8001")
 dt.auto_instrument()
 app = FastAPI()
 app.add_middleware(DunetraceASGIMiddleware, dt=dt, agent_id="my-api-agent", model="gpt-4o")
@@ -285,14 +285,21 @@ Use this for full control over every event — useful when decorators/middleware
 with dt.run("my-agent", user_input=query, model="gpt-4o", tools=["web_search"]) as run:
     run.llm_called("gpt-4o", prompt_tokens=150)
     response = call_llm(query)
-    run.llm_responded(completion_tokens=30, latency_ms=820, finish_reason="stop")
+    run.llm_responded(
+        completion_tokens=30, latency_ms=820, finish_reason="stop", output=response
+    )
 
     run.tool_called("web_search", {"query": query})
     result = web_search(query)
-    run.tool_responded("web_search", success=True, output_length=len(result))
+    run.tool_responded("web_search", success=True, output=result)
 
     run.final_answer()
 ```
+
+Pass the response text as `output=`: `output_length` defaults to its length.
+A response reported with neither reads as empty, and an empty response that
+stopped normally is what `EMPTY_LLM_RESPONSE` fires on. If you can't send the
+text, pass `output_length=` with its real size instead.
 
 Full `RunContext` API: `llm_called` / `llm_responded`, `tool_called` / `tool_responded`, `retrieval_called` / `retrieval_responded`, `external_signal`, `final_answer`.
 

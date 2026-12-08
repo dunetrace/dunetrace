@@ -21,7 +21,7 @@ pip install 'dunetrace[mistral]'   # pulls mistralai>=2.0
 ```python
 from dunetrace import Dunetrace
 
-dt = Dunetrace(api_key="dt_...")
+dt = Dunetrace(endpoint="http://localhost:8001")   # or set DUNETRACE_ENDPOINT
 dt.init(agent_id="my-agent")       # patches mistral along with everything else installed
 
 with dt.run("my-agent", user_input=question):
@@ -95,9 +95,9 @@ That covers `Converse`, `ConverseStream`, `InvokeModel` and
 `InvokeModelWithResponseStream` for **every** Bedrock-hosted model, not just
 Mistral's. See
 [auto-instrumentation.md](auto-instrumentation.md#auto-instrumentation) for what
-each operation can report. Note that Bedrock model ids
-(`mistral.mistral-large-2407-v1:0`) don't match the price tables' plain family
-names, so those calls currently fall back to the default rate.
+each operation can report. Bedrock model ids
+(`mistral.mistral-large-2407-v1:0`) resolve to the same family rate as the plain
+names.
 
 ### TypeScript
 
@@ -202,19 +202,21 @@ other as before.
 
 ## Pricing
 
-Mistral models are priced in Dunetrace's model price tables, which feed
-`cost_usd`, the `COST_SPIKE` detector, and the `cost_usd` policy trigger. Priced
-families: `mistral-medium`, `mistral-large`, `mistral-small`, `ministral-3b`,
-`ministral-8b`, `ministral-14b`, `codestral`, `mistral-embed`, and
-`codestral-embed`. Version suffixes and `-latest` aliases resolve to the family
-rate, and the two embedding models bill on input only.
+Mistral models are priced in Dunetrace's model price table
+(`packages/sdk-py/dunetrace/pricing.py`), which feeds `cost_usd`, the
+`COST_SPIKE` detector, and the `cost_usd` policy trigger. Priced families:
+`mistral-medium`, `mistral-large`, `mistral-small`, `ministral-3b`,
+`ministral-8b`, `ministral-14b`, `codestral`, `magistral-medium`,
+`magistral-small`, `devstral-medium`, `devstral-small`, `mistral-embed`, and
+`codestral-embed`. Version suffixes, `-latest` aliases and Bedrock ids resolve to
+the family rate, and the two embedding models bill on input only.
 
 Anything unlisted falls back to a default rate rather than erroring, so an
 unrecognised model still produces a cost estimate — just an approximate one.
-`magistral` and `devstral` are deliberately unpriced; add rows if you use them.
 
-Prices are duplicated across three tables (SDK, explainer, Customer API) that are
-kept in agreement by hand — see BACKLOG.md.
+There is one table. The SDK prices the `cost_usd` policy trigger from it
+in-process, and the services read the same module for every cost the dashboard
+shows, so the two cannot disagree.
 
 ---
 
@@ -222,7 +224,7 @@ kept in agreement by hand — see BACKLOG.md.
 
 Worth being explicit, because the phrase can be read more broadly than it holds:
 
-- ✅ Your agent's Mistral calls are recorded, priced, and run through all 29
+- ✅ Your agent's Mistral calls are recorded, priced, and run through all 37
   structural detectors and the policy engine.
 - ✅ Tier 2 semantic evaluation can run entirely on Mistral, including second
   opinions, with no silent cross-provider fallback.
@@ -231,5 +233,3 @@ Worth being explicit, because the phrase can be read more broadly than it holds:
   `API_LLM_PROVIDER=mistral`.
 - ✅ Bedrock-hosted Mistral, through the `botocore` patcher, and the TypeScript
   SDK.
-- ⚠️ Bedrock model ids don't resolve against the price tables yet, so those
-  calls are costed at the default rate.

@@ -88,6 +88,8 @@ _ALLOWLIST = {
     "SEMANTIC_LLM_PROVIDER",
     "SEMANTIC_WORKER_ENABLED",
     "SEMANTIC_ALLOW_CROSS_PROVIDER_SECOND_OPINION",
+    "SEMANTIC_STRUCTURAL_WAIT_SECS",
+    "POLL_INTERVAL",  # every worker's poll period env var
     # Per-provider evaluator credentials, named in docs/semantic-evaluation.md
     # alongside SEMANTIC_LLM_PROVIDER. Env vars, not detectors.
     "ANTHROPIC_API_KEY",

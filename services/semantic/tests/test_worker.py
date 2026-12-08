@@ -39,9 +39,19 @@ def _mocked_deps(
     org_quota_settings=None,
     consume_org_quota_result=True,
     conversation_signals_written=0,
+    evaluable=True,
 ):
     with contextlib.ExitStack() as stack:
         yield {
+            "events": stack.enter_context(
+                patch("semantic_svc.worker.fetch_run_events", AsyncMock(return_value=[{"x": 1}]))
+            ),
+            "evaluable": stack.enter_context(
+                patch(
+                    "semantic_svc.worker.build_evaluation_input",
+                    MagicMock(return_value=object() if evaluable else None),
+                )
+            ),
             "structural": stack.enter_context(
                 patch(
                     "semantic_svc.worker.has_structural_signal",
@@ -120,7 +130,9 @@ class TestProcessRun(unittest.IsolatedAsyncioTestCase):
         mocks["mark"].assert_called_once_with(
             "run-1", "agent-1", "v1", "org-1", True, "structural_signal"
         )
-        mocks["run_evaluators"].assert_called_once_with("run-1", "agent-1", "v1", "org-1", None)
+        mocks["run_evaluators"].assert_called_once_with(
+            "run-1", "agent-1", "v1", "org-1", None, events=[{"x": 1}]
+        )
 
     async def test_no_signal_no_retrieval_no_override_uses_baseline(self):
         with _mocked_deps() as mocks:
@@ -157,7 +169,7 @@ class TestProcessRun(unittest.IsolatedAsyncioTestCase):
             await process_run("run-1", "agent-1", "v1", "org-1")
 
         mocks["run_evaluators"].assert_called_once_with(
-            "run-1", "agent-1", "v1", "org-1", ["HALLUCINATION"]
+            "run-1", "agent-1", "v1", "org-1", ["HALLUCINATION"], events=[{"x": 1}]
         )
 
     async def test_budget_exhausted_downgrades_sampling_and_emits_quota_signal(self):
@@ -1058,6 +1070,95 @@ class TestPollOnce(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(runs, 2)
         self.assertEqual(sampled, 2)  # structural_signal forces 100% for both
         self.assertEqual(signals, 2)  # 1 signal per run
+
+
+class TestOneRunFailureIsContained(unittest.IsolatedAsyncioTestCase):
+    async def test_a_failing_run_does_not_drop_the_rest_of_the_batch(self):
+        fetched = [
+            {"run_id": f"r{i}", "agent_id": "a1", "agent_version": "v1", "org_id": "org-1"}
+            for i in (1, 2, 3)
+        ]
+
+        async def process(run_id, *_):
+            if run_id == "r2":
+                raise RuntimeError("pool timeout")
+            return True, 1
+
+        with (
+            patch("semantic_svc.worker.fetch_unevaluated_runs", AsyncMock(return_value=fetched)),
+            patch("semantic_svc.worker.process_run", side_effect=process),
+        ):
+            runs, sampled, signals = await poll_once()
+
+        self.assertEqual((runs, sampled, signals), (3, 2, 2))
+
+
+class TestEvaluationIsAtMostOnce(unittest.IsolatedAsyncioTestCase):
+    """Quota is spent and every evaluator is a paid LLM call, so the sampling
+    decision is recorded before any of it runs: a failure part way through
+    must not bring the run back to be charged and evaluated again."""
+
+    async def test_decision_is_recorded_before_evaluators_run(self):
+        order = []
+        with _mocked_deps(structural=True) as mocks:
+            mocks["mark"].side_effect = lambda *a, **k: order.append("mark")
+            mocks["run_evaluators"].side_effect = lambda *a, **k: order.append("evaluate") or 0
+            await process_run("run-1", "agent-1", "v1", "org-1")
+        self.assertEqual(order, ["mark", "evaluate"])
+
+    async def test_a_signal_write_failure_costs_only_that_finding(self):
+        fired = MagicMock(
+            fired=True,
+            confidence=0.9,
+            reasoning="r",
+            prompt_tokens=10,
+            completion_tokens=5,
+            cost_usd=0.01,
+        )
+        evaluators = {
+            "HALLUCINATION": MagicMock(evaluate=MagicMock(return_value=fired)),
+            "TASK_COMPLETION": MagicMock(evaluate=MagicMock(return_value=fired)),
+        }
+        write = AsyncMock(side_effect=[RuntimeError("connection reset"), 202])
+        with (
+            patch("semantic_svc.worker.fetch_run_events", AsyncMock(return_value=[{"x": 1}])),
+            patch("semantic_svc.worker.build_evaluation_input", return_value=MagicMock()),
+            patch("semantic_svc.worker._evaluators", evaluators),
+            patch("semantic_svc.worker._second_opinion_evaluators", {}),
+            patch("semantic_svc.worker.write_semantic_signal", write),
+            patch("semantic_svc.worker.record_signal_group_membership", AsyncMock()),
+            patch("semantic_svc.worker.fetch_signal_group_fp_count", AsyncMock(return_value=0)),
+            patch("semantic_svc.worker.log_semantic_evaluation", AsyncMock()),
+        ):
+            count = await _run_evaluators("run-1", "agent-1", "v1", "org-1", None)
+        self.assertEqual(count, 1)
+        self.assertEqual(write.await_count, 2)
+
+
+class TestNothingToEvaluateCostsNoQuota(unittest.IsolatedAsyncioTestCase):
+    async def test_unevaluable_run_is_recorded_without_touching_quota(self):
+        agent_config = {
+            "sample_rate": None,
+            "budget_monthly": 100,
+            "evaluators": [],
+            "semantic_critical": True,
+        }
+        with _mocked_deps(agent_config=agent_config, evaluable=False) as mocks:
+            sampled, signals = await process_run("run-7", "agent-7", "v1", "org-1")
+
+        self.assertEqual((sampled, signals), (False, 0))
+        mocks["org_quota_consume"].assert_not_called()
+        mocks["budget"].assert_not_called()
+        mocks["run_evaluators"].assert_not_called()
+        mocks["mark"].assert_called_once_with(
+            "run-7", "agent-7", "v1", "org-1", False, "no_evaluable_content"
+        )
+
+    async def test_unsampled_run_never_fetches_events(self):
+        agent_config = {"sample_rate": 0.0, "budget_monthly": None, "semantic_critical": False}
+        with _mocked_deps(agent_config=agent_config) as mocks:
+            await process_run("run-8", "agent-8", "v1", "org-1")
+        mocks["events"].assert_not_called()
 
 
 class TestRunWorkerDisabled(unittest.IsolatedAsyncioTestCase):

@@ -35,6 +35,7 @@ import urllib.error
 from unittest.mock import MagicMock, patch
 
 from dunetrace import Dunetrace
+from dunetrace.emitters import NoopBatchingEmitter
 from dunetrace.models import EventType
 from dunetrace.policies import PolicyEngine, eval_logger
 
@@ -377,8 +378,9 @@ class TestStalenessOnTheWire(unittest.TestCase):
         self.assertGreater(payload["policy_bundle_age_s"], PolicyEngine._FETCH_TTL)
 
     def test_local_only_client_is_never_stale(self):
-        with patch.dict(os.environ, {"DUNETRACE_API_KEY": ""}):
-            c, exp = self._reporting_client(api_key="")
+        # No endpoint (a custom emitter) is what makes a client local-only: a
+        # keyless client with an endpoint still fetches, and can go stale.
+        c, exp = self._reporting_client(endpoint="", emitter=NoopBatchingEmitter())
         payload = self._evaluate(c, exp)
         self.assertFalse(payload["policy_bundle_stale"])
         self.assertIsNone(payload["policy_bundle_age_s"])

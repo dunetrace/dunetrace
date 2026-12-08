@@ -5,8 +5,11 @@ approval flow:
   POST /v1/approvals               create a pending approval (SDK, before a
                                    guarded tool runs) — org from the API key
   GET  /v1/approvals/{id}          poll an approval's status (SDK blocks on this)
-  POST /v1/approvals/{id}/decision record a decision (dashboard / API / the SDK
-                                   itself marking a timeout), optionally with a
+  POST /v1/approvals/{id}/timeout  mark it timed out (SDK, when its wait
+                                   deadline passes) — any org key; can only
+                                   close the gate, never open it
+  POST /v1/approvals/{id}/decision record a decision (dashboard / API; needs
+                                   the `approve` scope), optionally with a
                                    human `note` that travels back to the agent
 
 Every endpoint is org-scoped from the caller's API key (registered with the
@@ -133,6 +136,39 @@ async def get_one_approval(
     if row is None:
         raise HTTPException(status_code=404, detail="Approval not found.")
     return _serialize(row)
+
+
+@router.post("/v1/approvals/{approval_id}/timeout", summary="Mark a pending approval timed out")
+async def post_approval_timeout(
+    approval_id: int,
+    # Any key for the org, deliberately including the agent's own ingest key.
+    # The SDK calls this when its wait deadline passes, and it holds nothing
+    # else. That is safe where /decision is not: the only transition this route
+    # can make is pending -> timeout, which closes the gate. It cannot grant.
+    # Routing the SDK's timeout through /decision (approve scope) made it 403
+    # in every deployment outside AUTH_MODE=dev, so the agent got an HTTPError
+    # instead of ApprovalDenied and the row stayed pending forever.
+    org_id: str = Depends(require_org),
+) -> Dict[str, Any]:
+    updated = await set_approval_decision(
+        org_id=org_id,
+        approval_id=approval_id,
+        new_status=ApprovalStatus.TIMEOUT.value,
+        decided_by=None,
+        decision_channel="sdk",
+        note=None,
+    )
+    if updated is not None:
+        return _serialize(updated)
+    # Same distinction as /decision: missing, or a human decided first (the
+    # SDK re-reads and honours that decision).
+    existing = await get_approval(org_id, approval_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail="Approval not found.")
+    raise HTTPException(
+        status_code=409,
+        detail=f"Approval already decided: {existing['status']}.",
+    )
 
 
 @router.post("/v1/approvals/{approval_id}/decision", summary="Record an approval decision")

@@ -1131,3 +1131,107 @@ class TestMemoryGrowthPatternDetector(unittest.TestCase):
         assert signal.evidence["ratio"] == 2.0
         assert signal.evidence["min_writes"] == 2
         assert signal.evidence["write_read_ratio"] == 2
+
+
+# ── Provider finish-reason spellings ──────────────────────────────────────────
+# Every check of "truncated" or "normal stop" goes through
+# dunetrace.finish_reasons. Comparing against OpenAI's "length"/"stop" made four
+# checks unreachable for Anthropic, which reports "max_tokens"/"end_turn".
+
+from dunetrace.detectors import (  # noqa: E402
+    EmptyLlmResponseDetector,
+    FirstStepFailureDetector,
+    SilentTruncationDetector,
+)
+
+
+def _responded(finish_reason, step, output_length=200, completion_tokens=50):
+    call = make_llm_call(finish_reason, step=step)
+    call.output_length = output_length
+    call.completion_tokens = completion_tokens
+    return call
+
+
+class TestFinishReasonSpellings(unittest.TestCase):
+    def _fired(self, calls):
+        state = make_state()
+        state.llm_calls = calls
+        detectors = [
+            LlmTruncationLoopDetector(),
+            SilentTruncationDetector(),
+            EmptyLlmResponseDetector(),
+            FirstStepFailureDetector(),
+        ]
+        return sorted(s.failure_type.value for d in detectors if (s := d.on_run_completion(state)))
+
+    def test_repeated_truncation_fires_for_every_spelling(self):
+        for reason in ("length", "max_tokens", "MAX_TOKENS", "model_length"):
+            with self.subTest(reason=reason):
+                calls = [_responded(reason, step=i) for i in (1, 2, 3)]
+                self.assertEqual(self._fired(calls), ["LLM_TRUNCATION_LOOP"])
+
+    def test_single_truncation_fires_silent_truncation_for_every_spelling(self):
+        for reason in ("length", "max_tokens"):
+            with self.subTest(reason=reason):
+                self.assertEqual(self._fired([_responded(reason, step=1)]), ["SILENT_TRUNCATION"])
+
+    def test_empty_first_response_fires_for_every_natural_stop(self):
+        for reason in ("stop", "end_turn", "stop_sequence", "STOP", "COMPLETE"):
+            with self.subTest(reason=reason):
+                calls = [_responded(reason, step=1, output_length=0, completion_tokens=0)]
+                self.assertEqual(self._fired(calls), ["EMPTY_LLM_RESPONSE", "FIRST_STEP_FAILURE"])
+
+    def test_empty_response_evidence_reports_the_real_reason(self):
+        state = make_state()
+        state.llm_calls = [_responded("end_turn", step=1, output_length=0, completion_tokens=0)]
+        signal = EmptyLlmResponseDetector().on_run_completion(state)
+        self.assertEqual(signal.evidence["finish_reason"], "end_turn")
+
+    def test_tool_use_and_unreadable_reasons_are_neither(self):
+        for reason in ("tool_use", "tool_calls", None):
+            with self.subTest(reason=reason):
+                calls = [_responded(reason, step=1, output_length=0, completion_tokens=0)]
+                self.assertEqual(self._fired(calls), [])
+
+
+# ── Loops the agent broke out of ──────────────────────────────────────────────
+# The worker runs each detector once, at run end. Checking only the final
+# window read a loop followed by recovery as a clean run.
+
+
+class TestLoopsAnywhereInTheRun(unittest.TestCase):
+    def _state(self, names):
+        state = make_state()
+        state.tool_calls = [make_tool_call(n, step=i, success=True) for i, n in enumerate(names)]
+        state.current_step = len(names)
+        return state
+
+    def test_tool_loop_found_before_recovery(self):
+        names = ["web_search"] * 8 + [f"t{i}" for i in range(5)]
+        signal = ToolLoopDetector().on_run_completion(self._state(names))
+        self.assertIsNotNone(signal)
+        self.assertEqual(signal.evidence["tool"], "web_search")
+        self.assertEqual(signal.evidence["count"], 8)
+        # Latest window with 3+ searches: search x3, t0, t1 (steps 5-9).
+        self.assertEqual(signal.step_index, 9)
+
+    def test_tool_loop_ongoing_at_run_end_is_reported_as_before(self):
+        names = [f"t{i}" for i in range(5)] + ["web_search"] * 8
+        signal = ToolLoopDetector().on_run_completion(self._state(names))
+        self.assertEqual(signal.step_index, 12)
+
+    def test_tool_loop_quiet_run_stays_quiet(self):
+        names = ["a", "b", "c", "a", "d", "b", "e", "c", "f"]
+        self.assertIsNone(ToolLoopDetector().on_run_completion(self._state(names)))
+
+    def test_thrashing_found_before_recovery(self):
+        names = ["a", "b"] * 6 + ["c"]
+        signal = ToolThrashingDetector().on_run_completion(self._state(names))
+        self.assertIsNotNone(signal)
+        self.assertEqual(signal.evidence["pattern"], ["a", "b"] * 3)
+        self.assertEqual(signal.step_index, 11)
+
+    def test_thrashing_ongoing_at_run_end_uses_current_step(self):
+        state = self._state(["c"] + ["a", "b"] * 3)
+        signal = ToolThrashingDetector().on_run_completion(state)
+        self.assertEqual(signal.step_index, state.current_step)

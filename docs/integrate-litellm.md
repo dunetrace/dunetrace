@@ -27,7 +27,7 @@ from dunetrace import Dunetrace
 
 client = OpenAI(base_url="http://localhost:4000/v1", api_key="no-key")   # your LiteLLM Proxy
 
-dt = Dunetrace()   # local dev, no API key needed
+dt = Dunetrace(endpoint="http://localhost:8001")   # local stack, no API key needed
 dt.init(agent_id="my-agent")
 dt.auto_instrument(["openai"])
 

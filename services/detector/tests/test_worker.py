@@ -1751,3 +1751,80 @@ class TestBadDetectorConfigDoesNotKillDetection(unittest.TestCase):
                     self.assertIn("TOOL_LOOP", names)
         finally:
             det._CONFIG = original
+
+
+class TestCustomDetectorsAcrossReprocessAndRetry(unittest.IsolatedAsyncioTestCase):
+    """Custom detectors used to be skipped on a reprocess (a run first seen
+    stalled, later completed), and their signal was not deduped by type, so a
+    retry after a late write failure wrote it, and alerted it, twice."""
+
+    _DETECTOR = {
+        "id": 7,
+        "shadow": False,
+        "config": {
+            "failure_type": "MY_CUSTOM",
+            "severity": "MEDIUM",
+            "conditions": [{"metric": "tool_call_count", "operator": ">=", "value": 1}],
+        },
+    }
+    _FIRED = {
+        "failure_type": "MY_CUSTOM",
+        "severity": "MEDIUM",
+        "step_index": 1,
+        "confidence": 0.8,
+        "evidence": {},
+    }
+
+    async def _process(self, *, processed: bool, stored_types: set):
+        write = AsyncMock()
+        record = AsyncMock()
+        fetch_custom = AsyncMock(return_value=[self._DETECTOR])
+        with contextlib.ExitStack() as stack:
+            for p in (
+                patch(
+                    "detector_svc.worker.fetch_run_events",
+                    AsyncMock(
+                        return_value=[run_started(), tool_evt("web_search", 1), run_completed(2)]
+                    ),
+                ),
+                patch("detector_svc.detectors._build_plugin_detectors", return_value=[]),
+                patch("detector_svc.packs.get_enabled_packs", AsyncMock(return_value=set())),
+                patch(
+                    "detector_svc.worker.fetch_run_state",
+                    AsyncMock(
+                        return_value={
+                            "processed": processed,
+                            "event_count": None,
+                            "signal_types": stored_types,
+                        }
+                    ),
+                ),
+                patch("detector_svc.worker.fetch_run_lineage", AsyncMock(return_value=None)),
+                patch("detector_svc.worker.write_signals", AsyncMock(return_value=1)),
+                patch("detector_svc.worker.mark_run_processed", AsyncMock()),
+                patch("detector_svc.worker.clear_processing_failures", AsyncMock()),
+                patch("detector_svc.worker.upsert_fired_issues", AsyncMock()),
+                patch("detector_svc.worker.advance_clean_runs", AsyncMock()),
+                patch("detector_svc.worker.upsert_run_and_conversation", AsyncMock()),
+                patch("detector_svc.worker.write_baseline_metrics", AsyncMock()),
+                patch("detector_svc.worker.write_run_state_metrics", AsyncMock()),
+                patch("detector_svc.worker.fetch_custom_detectors", fetch_custom),
+                patch("detector_svc.worker.evaluate_custom_detector", return_value=self._FIRED),
+                patch("detector_svc.worker.write_custom_signal", write),
+                patch("detector_svc.worker.record_custom_detector_results", record),
+            ):
+                stack.enter_context(p)
+            await detector_svc.worker.process_run("run-c-1", "agent", "v1", "completed", "org")
+        return fetch_custom, write, record
+
+    async def test_reprocess_evaluates_custom_detectors(self):
+        fetch_custom, write, record = await self._process(processed=True, stored_types=set())
+        fetch_custom.assert_awaited_once()
+        write.assert_awaited_once()
+        record.assert_awaited_once()
+
+    async def test_already_stored_custom_type_is_not_written_again(self):
+        _, write, record = await self._process(processed=False, stored_types={"MY_CUSTOM"})
+        write.assert_not_awaited()
+        # Still recorded: record_custom_detector_results is idempotent per run.
+        record.assert_awaited_once()

@@ -32,7 +32,7 @@ from pydantic_ai import Agent
 
 from dunetrace import Dunetrace
 
-dt = Dunetrace()   # local dev, no API key needed
+dt = Dunetrace(endpoint="http://localhost:8001")   # local stack, no API key needed
 agent = Agent("openai:gpt-4o-mini", instructions="You are a helpful AI assistant.")
 
 

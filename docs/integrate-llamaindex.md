@@ -29,7 +29,7 @@ from llama_index.core import SimpleDirectoryReader, VectorStoreIndex
 
 from dunetrace import Dunetrace, get_current_run
 
-dt = Dunetrace()   # local dev, no API key needed
+dt = Dunetrace(endpoint="http://localhost:8001")   # local stack, no API key needed
 dt.init()          # patch the openai client LlamaIndex calls, so its LLM calls are recorded
 
 # Any query engine works. This one indexes ./data so the file runs as written.

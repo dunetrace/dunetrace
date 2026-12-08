@@ -23,6 +23,7 @@ let captured: AgentEvent[] = [];
 function newClient(opts: Record<string, unknown> = {}): Dunetrace {
   captured = [];
   return new Dunetrace({
+    endpoint: "http://localhost:8001",
     exporter: { handle: (e: AgentEvent) => { captured.push(e); } },
     ...opts,
   });

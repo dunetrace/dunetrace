@@ -8,6 +8,7 @@ from typing import Optional
 
 import regex
 
+from dunetrace.finish_reasons import is_truncated
 from dunetrace.models import EventType, RunState
 
 logger = logging.getLogger("dunetrace.detector.custom")
@@ -203,7 +204,9 @@ def _compute_metric(state: RunState, metric: str) -> float:
         return float(state.current_step - last_tool_step)
 
     if metric == "finish_reason_length_count":
-        return float(sum(1 for c in lc if c.finish_reason == "length"))
+        # Truncated responses, in any provider's spelling ("length",
+        # "max_tokens", ...). Counting only "length" read 0 for Anthropic.
+        return float(sum(1 for c in lc if is_truncated(c.finish_reason)))
 
     if metric == "tool_failure_rate":
         if not tc:

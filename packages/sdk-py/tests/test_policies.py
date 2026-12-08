@@ -130,8 +130,10 @@ class TestPolicyEngineAddAndEvaluate(unittest.TestCase):
         policy, _ = result
         self.assertEqual(policy.name, "high-pri")
 
-    def test_multiple_policies_only_first_match_returned(self):
-        """evaluate() returns the first matching policy, not all."""
+    def test_log_policy_does_not_take_the_tick_from_an_enforcing_one(self):
+        """A higher-priority log policy fires alongside the stop, never instead
+        of it. It used to win the tick, and because log policies are never
+        marked fired it won every tick after, so the stop never ran."""
         engine = PolicyEngine()
         engine.add(
             _policy(
@@ -155,7 +157,11 @@ class TestPolicyEngineAddAndEvaluate(unittest.TestCase):
         )
         result = engine.evaluate("agent", _metrics(step_count=1), set())
         policy, _ = result
-        self.assertEqual(policy.name, "p1")
+        self.assertEqual(policy.name, "p2")
+
+        decision = engine.decide("agent", _metrics(step_count=1), set())
+        self.assertEqual(decision.enforce[0].name, "p2")
+        self.assertEqual([p.name for p, _ in decision.logs], ["p1"])
 
     def test_add_increases_len(self):
         engine = PolicyEngine()

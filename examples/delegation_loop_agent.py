@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from dunetrace import Dunetrace
 
-dt = Dunetrace(api_key="dt_dev_test", api_url="http://localhost:8001")
+dt = Dunetrace(endpoint="http://localhost:8001", api_key="dt_dev_test")
 
 MAX_DEPTH = 8  # safety stop so the demo terminates even though the "agents" don't
 

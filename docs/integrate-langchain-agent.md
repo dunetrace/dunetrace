@@ -29,7 +29,7 @@ from dunetrace.integrations.langchain import DunetraceCallbackHandler
 from langchain_openai import ChatOpenAI
 from langchain.agents import create_agent
 
-dt = Dunetrace()   # local dev, no API key needed
+dt = Dunetrace(endpoint="http://localhost:8001")   # local stack, no API key needed
 callback = DunetraceCallbackHandler(dt, agent_id="my-agent", model="gpt-4o")
 
 agent = create_agent(ChatOpenAI(model="gpt-4o"), tools=[])

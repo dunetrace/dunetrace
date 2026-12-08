@@ -34,7 +34,7 @@ async function webSearch(query: string): Promise<string[]> {
   return [`result for ${query}`];    // stand in for your real search
 }
 
-const dt = new Dunetrace();          // local dev, no API key needed
+const dt = new Dunetrace({ endpoint: "http://localhost:8001" });          // local stack, no API key needed
 const search = dt.tool(webSearch);   // wrap a tool function once
 
 await dt.run("my-agent", { model: "gpt-4o" }, async (run) => {
@@ -88,7 +88,7 @@ Patch your LLM client once with `dt.wrapOpenAI()` / `dt.wrapAnthropic()`, and wr
 import { Dunetrace } from "dunetrace";
 import OpenAI from "openai";
 
-const dt     = new Dunetrace();
+const dt     = new Dunetrace({ endpoint: "http://localhost:8001" });
 const openai = dt.wrapOpenAI(new OpenAI());
 const search = dt.tool(webSearch);
 
@@ -407,7 +407,7 @@ dt.markDeploy("my-agent", "v1.4.2", { commit: "abc123f", environment: "productio
 
 ### Runs that open themselves
 
-`new Dunetrace()` alone is enough for a script that uses a wrapped OpenAI,
+A client alone is enough for a script that uses a wrapped OpenAI,
 Anthropic or Mistral client: a call with no run active opens an *implicit*
 run, the calls that follow attach to it, and it closes after 30s without
 events (`implicitRunIdleS`, env `DUNETRACE_IMPLICIT_RUN_IDLE_S`), at

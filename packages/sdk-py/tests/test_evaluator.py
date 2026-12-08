@@ -223,16 +223,29 @@ class TestSafetyAndDeterminism(unittest.TestCase):
         results = {ev(block, **ctx_args) for _ in range(100)}
         self.assertEqual(results, {True})
 
-    @unittest.skipUnless(_HAS_REGEX, "ReDoS timeout requires the 'regex' package")
-    def test_redos_pattern_does_not_hang(self):
-        # Pathological pattern + input; must return quickly (timeout → False), not hang.
+    def test_catastrophic_pattern_is_refused_at_parse(self):
+        # The core SDK is stdlib-only, so most agents match with `re`, which has
+        # no timeout: (a+)+$ against "a"*50 + "!" never returns. Refusing the
+        # shape at parse time is the protection that holds everywhere.
+        from dunetrace.policies import ExpressionError
+
+        for pattern in (r"(a+)+$", r"(a|aa)+$", r"(\w+\s?)*$"):
+            with self.subTest(pattern=pattern):
+                with self.assertRaises(ExpressionError) as ctx:
+                    parse_match_block({"args.s": {"matches": pattern}}, policy_name="t")
+                self.assertIn("refused", str(ctx.exception))
+
+    @unittest.skipUnless(_HAS_REGEX, "the per-call timeout requires the 'regex' package")
+    def test_slow_pattern_that_passes_the_screen_still_times_out(self):
+        # Polynomial, not exponential, so the screen lets it through; on a long
+        # enough input it is still slow, and the timeout is the second layer.
         start = time.perf_counter()
         result = ev(
-            {"args.s": {"matches": r"(a+)+$"}},
-            args={"s": "a" * 50 + "!"},
+            {"args.s": {"matches": r"\d*\d*\d*\d*\d*x"}},
+            args={"s": "1" * 3000},
         )
         elapsed_ms = (time.perf_counter() - start) * 1000
-        self.assertIsInstance(result, bool)
+        self.assertFalse(result)
         self.assertLess(elapsed_ms, 100, "regex evaluation should be bounded")
 
     def test_no_crash_on_weird_actual_types(self):

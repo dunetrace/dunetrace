@@ -49,6 +49,8 @@ import difflib
 from dataclasses import dataclass, field
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple, Union
 
+from dunetrace.policies.regex_safety import backtracking_risk
+
 # ── Whitelists (v1 — closed sets, no wildcards) ───────────────────────────────
 
 #: Field-path prefixes. Anything not starting with one of these is rejected.
@@ -422,20 +424,31 @@ def _validate_value(op: str, value: Any, field_path: str, policy_name: str) -> A
 
 
 def _validate_regex(pattern: str, field_path: str, policy_name: str) -> None:
-    """Compile-check a ``matches`` pattern at parse time so an invalid regex is
-    rejected when the policy loads, not when it first fires. Uses the ReDoS-safe
-    ``regex`` engine when available (the codebase standard), falling back to the
-    stdlib ``re`` for the compile check only — actual matching, with a timeout,
-    lives in the evaluator."""
+    """Check a ``matches`` pattern at parse time, so a bad one is rejected when
+    the policy is written (the Customer API parses with this module, so that
+    is a 422) and again when it loads, never when it first fires.
+
+    Two checks: it must compile, and it must not have a shape that backtracks
+    catastrophically (see regex_safety). The second matters because matching
+    runs inside the customer's agent process, and the core SDK is stdlib-only:
+    without the optional ``regex`` package there is no per-call timeout, so a
+    pattern like ``(a+)+$`` would hang the agent on a non-matching input. The
+    screen does not depend on what is installed, so every environment accepts
+    and refuses the same patterns."""
     try:
-        import regex as _re  # ReDoS-safe engine (also used by custom detectors)
-    except ImportError:  # pragma: no cover - regex is a declared dependency
-        import re as _re  # brief-sanctioned restricted fallback
+        import regex as _re  # stricter compile check when available
+    except ImportError:
+        import re as _re
     where = f" in policy {policy_name!r}" if policy_name else ""
     try:
         _re.compile(pattern)
     except Exception as exc:  # re.error / regex.error
         raise ExpressionError(f"Invalid regex for 'matches' on {field_path!r}{where}: {exc}")
+    risk = backtracking_risk(pattern)
+    if risk:
+        raise ExpressionError(
+            f"Regex {pattern!r} for 'matches' on {field_path!r}{where} is refused: {risk}."
+        )
 
 
 def _closest(word: Any, candidates: FrozenSet[str]) -> Optional[str]:

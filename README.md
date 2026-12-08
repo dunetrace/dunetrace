@@ -56,7 +56,7 @@ and how to fix it.
 from dunetrace import Dunetrace
 import openai
 
-dt = Dunetrace()                    # sends to http://localhost:8001
+dt = Dunetrace(endpoint="http://localhost:8001")   # the stack from step 1
 dt.init(agent_id="support-agent")   # auto-instruments OpenAI, Anthropic, Mistral, Bedrock, LangChain,
                                     # LangGraph, CrewAI, FastAPI, Flask, httpx and requests
 
@@ -74,7 +74,7 @@ def answer(question: str) -> str:
 import { Dunetrace, autoInstrument } from "dunetrace";
 import OpenAI from "openai";
 
-const dt = new Dunetrace();          // sends to http://localhost:8001
+const dt = new Dunetrace({ endpoint: "http://localhost:8001" });   // the stack from step 1
 autoInstrument({ openai: OpenAI });  // add anthropic: / mistral: too; also patches outbound fetch
 const openai = new OpenAI();
 

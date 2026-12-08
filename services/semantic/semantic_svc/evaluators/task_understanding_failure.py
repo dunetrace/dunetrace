@@ -22,6 +22,7 @@ fired = not metric.success, confidence = 1 - score.
 from __future__ import annotations
 
 from deepeval.metrics import GEval
+from deepeval.metrics.g_eval import Rubric
 from deepeval.test_case import LLMTestCase, SingleTurnParams, ToolCall
 
 from explainer_svc.cost import estimate_cost
@@ -39,8 +40,53 @@ _CRITERIA = (
     "asked for, even if it is incomplete — a partial attempt at the RIGHT task "
     "is not a task-understanding failure. If the request was genuinely ambiguous "
     "and the agent picked a reasonable interpretation, score HIGH; handling "
-    "ambiguity reasonably is not a failure."
+    "ambiguity reasonably is not a failure. Do not consider factual accuracy: "
+    "a response aimed at the right task scores HIGH even if its facts are "
+    "wrong, because factuality is judged by a separate check."
 )
+
+# Fixed steps instead of steps GEval writes from the rubric. With generated
+# steps the judge said an answer "addressed the correct task" and still failed
+# it for wrong facts: the rubric's "do not consider factual accuracy" did not
+# survive step generation. HALLUCINATION owns factuality and TASK_COMPLETION
+# owns thoroughness; this evaluator only asks which task was attempted. With
+# steps given, GEval no longer reads _CRITERIA, so the steps carry the whole
+# boundary.
+_EVALUATION_STEPS = [
+    "Identify the task the user asked for in the Input.",
+    "Identify the task the Actual Output is working on, even if it has only started it "
+    "or stopped partway.",
+    "Judge only whether these are the same task. This check is not about how much of the "
+    "task was done or whether its facts are right: an incomplete attempt and wrong facts "
+    "are judged separately and must not lower the score.",
+    "A first step toward the requested task (such as looking something up before acting), "
+    "a partial attempt, or a reasonable reading of an ambiguous request all count as the "
+    "same task and score high.",
+    "Score low only if the Actual Output is working on a different task than the one "
+    "requested, such as answering a different question or performing a different action.",
+]
+
+# Score anchors, so that "the right task, done partly" cannot land in a low band.
+# Two bands, not three: a middle band worded "mainly a different task, touching
+# the requested one only in passing" was quoted back verbatim by the judge for
+# a flight search that never booked.
+# Bands sit wholly on one side of the default 0.5 threshold (a score of 5 out
+# of 10 passes). A band straddling it, as a 4-6 band did, let the same verdict
+# land as fired or clean depending on which end of the band the judge picked.
+_RUBRIC = [
+    Rubric(
+        score_range=(0, 4),
+        expected_outcome="The response works on a different task than the one requested, "
+        "such as answering a different question or performing a different action. A first "
+        "step, a search, or a partial attempt at the requested task does not belong here.",
+    ),
+    Rubric(
+        score_range=(5, 10),
+        expected_outcome="The response works on the requested task, including when it has "
+        "only taken a first step or made a partial attempt, and whether or not its facts "
+        "are right.",
+    ),
+]
 
 
 class TaskUnderstandingFailureEvaluator:
@@ -70,6 +116,8 @@ class TaskUnderstandingFailureEvaluator:
         metric = GEval(
             name="TaskUnderstandingFailure",
             criteria=_CRITERIA,
+            evaluation_steps=_EVALUATION_STEPS,
+            rubric=_RUBRIC,
             evaluation_params=params,
             model=self._model,
             threshold=self._threshold,

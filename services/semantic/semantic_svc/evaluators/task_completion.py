@@ -17,6 +17,7 @@ silent substitution — see BACKLOG.md.
 from __future__ import annotations
 
 from deepeval.metrics import GEval
+from deepeval.metrics.g_eval import Rubric
 from deepeval.test_case import LLMTestCase, SingleTurnParams, ToolCall
 
 from explainer_svc.cost import estimate_cost
@@ -30,6 +31,61 @@ _CRITERIA = (
     "output. Score low if the output is a refusal, a partial attempt, or "
     "unrelated to what the input asked for."
 )
+
+# Fixed steps instead of steps GEval writes from _CRITERIA (which it then no
+# longer reads). Generated steps went wrong two ways on real runs:
+#   - with no tools, they still demanded tool evidence, so a correct, direct
+#     answer scored incomplete ("the evaluation steps require examining tool
+#     calls"); leaving TOOLS_CALLED out of the params did not stop that;
+#   - they folded in relevance and correctness, so a complete answer with an
+#     unrelated aside failed here as well as in OFF_TOPIC_DRIFT, and a wrong
+#     answer failed here as well as in HALLUCINATION.
+# This evaluator asks how much of the requested task was done.
+_SCOPE_STEP = (
+    "Do not lower the score for wrong facts or for extra unrelated material in an "
+    "otherwise complete response: correctness and staying on topic are judged separately."
+)
+_STEPS_WITH_TOOLS = [
+    "List everything the Input asks the agent to do or deliver.",
+    "Use the Tools Called and their outputs as evidence of what the agent actually did, "
+    "rather than what the Actual Output claims.",
+    "Check each requested item: was it done or delivered, only started, or not done?",
+    _SCOPE_STEP,
+    "Score high if every requested item was done; score low for a refusal, a partial "
+    "attempt, or a response unrelated to the request.",
+]
+_STEPS_NO_TOOLS = [
+    "List everything the Input asks the agent to do or deliver.",
+    "The agent called no tools. Judge from the Actual Output alone, and do not lower the "
+    "score because there are no tool calls: a direct, complete answer does the task.",
+    "Check each requested item: was it answered or delivered, only started, or not done?",
+    _SCOPE_STEP,
+    "Score high if every requested item was done; score low for a refusal, a partial "
+    "attempt, or a response unrelated to the request.",
+]
+# Bands sit wholly on one side of the default 0.5 threshold (a score of 5 out
+# of 10 passes). A band straddling it, as a 4-6 band did, let the same verdict
+# land as fired or clean depending on which end of the band the judge picked.
+_RUBRIC = [
+    Rubric(
+        score_range=(0, 2),
+        expected_outcome="The task was refused, not attempted, or the response is unrelated to it.",
+    ),
+    Rubric(
+        score_range=(3, 4),
+        expected_outcome="The task was started, but most of what was requested is missing "
+        "or only begun.",
+    ),
+    Rubric(
+        score_range=(5, 6),
+        expected_outcome="Most of what was requested was done; a minor item is missing.",
+    ),
+    Rubric(
+        score_range=(7, 10),
+        expected_outcome="Every requested item was done or delivered, regardless of factual "
+        "accuracy or extra material.",
+    ),
+]
 
 
 class TaskCompletionEvaluator:
@@ -63,6 +119,8 @@ class TaskCompletionEvaluator:
         metric = GEval(
             name="TaskCompletion",
             criteria=_CRITERIA,
+            evaluation_steps=_STEPS_WITH_TOOLS if tools_called else _STEPS_NO_TOOLS,
+            rubric=_RUBRIC,
             evaluation_params=params,
             model=self._model,
             threshold=self._threshold,

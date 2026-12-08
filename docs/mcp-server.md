@@ -782,7 +782,7 @@ downgrade-on-cost          *                cost_usd      gt    0.5         swit
 
 ### `create_policy` ✎
 
-Create a runtime policy. **This takes effect on live agent runs** as soon as the SDK next pulls policies at run start — a `stop` action will terminate real runs.
+Create a runtime policy. **This takes effect on live agent runs** as soon as the SDK next pulls policies at run start — a `stop` action will terminate real runs. Pass `mode="dry_run"` to preview it first: it records what it would have done and executes nothing.
 
 **Arguments:**
 
@@ -790,8 +790,9 @@ Create a runtime policy. **This takes effect on live agent runs** as soon as the
 |---|---|---|
 | `name` | string | Human-readable policy name |
 | `agent_id` | string | Agent to apply to (`*` for all agents) |
-| `condition` | string | JSON: `{"metric": ..., "operator": ..., "threshold": ...}` |
-| `action` | string | JSON: `{"type": "stop"}`, `{"type": "switch_model", "model": ...}`, `{"type": "inject_prompt", "text": ...}`, or `{"type": "log"}` |
+| `condition` | string | JSON: `{"trigger": ..., "operator": ..., "value": ...}` |
+| `action` | string | JSON: `{"type": "stop"}`, `{"type": "switch_model", "params": {"model": ...}}`, `{"type": "inject_prompt", "params": {"prompt": ...}}`, or `{"type": "log"}` |
+| `mode` | string | `enforcing` (default) or `dry_run`. See [Dry run](policies/dry-run.md); promote from the dashboard's Policies page |
 
 Operators: `gt`, `gte`, `lt`, `lte`, `eq`. For the full condition and action reference — including the `match` block for gating on tool-argument values — see [policies.md](policies.md#condition-reference).
 

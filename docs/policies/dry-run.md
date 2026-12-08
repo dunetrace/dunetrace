@@ -50,7 +50,14 @@ dt.add_policy(
 )
 ```
 
-Or set **Mode: dry run** when creating the policy in the dashboard.
+Or choose **Mode: Dry run** in the dashboard's new-policy form, send
+`"mode": "dry_run"` to `POST /v1/policies`, or pass `mode="dry_run"` to the MCP
+`create_policy` tool. An unknown mode is refused, never read as enforcing.
+
+The dashboard card and promotion below need a policy the server knows about.
+One registered in code with `dt.add_policy()` records the same verdicts, and
+each run's detail shows them, but it has no row in **Policies**: you read its
+verdicts per run and arm it by changing `mode` in your code.
 
 New policies are **enforcing** unless you say otherwise. A guardrail that
 quietly does nothing by default is the failure this engine is built to avoid,
@@ -80,7 +87,14 @@ dry-run `stop` that recorded a verdict on every later matching step would
 report six firings for something that would really have happened once, and the
 fire rate would be nonsense. Dry run inherits enforcement's dedupe exactly,
 including the exception for `log` actions, which fire on every match in both
-modes.
+modes. A `require_approval` verdict is recorded per gated tool call, because
+enforcement gates each call.
+
+**A dry-run policy never changes what is enforced.** It is evaluated next to
+the enforcing policies and its verdict recorded, but it is never the policy
+that acts on a step: a matching dry-run policy at higher priority does not take
+the step from an enforcing one, and a dry-run `require_approval` never blocks
+the tool call. Previewing a policy changes nothing about what is already armed.
 
 ## Reading the verdicts
 
@@ -154,9 +168,19 @@ next to what it has done since.
 
 The agent picks the change up on its next policy refresh, within 60 seconds.
 
-**A promoted policy is signed at v3** (see
-[Signing](condition-expressions.md#signing)). If your deployment sets
-`POLICY_SIGNING_SECRET`, the promotion re-signs it automatically.
+**A dry-run policy is signed at v3**, which covers its mode (see
+[Signing](condition-expressions.md#signing)). Promotion re-signs it at the
+lowest version that carries it: v1, or v2 with a `match` block. If your
+deployment sets `POLICY_SIGNING_SECRET`, that happens automatically.
+
+**Without a policy secret, promotion arms nothing.** A fresh install sets no
+`POLICY_SIGNING_SECRET`, so every SDK downgrades a remote `stop`,
+`require_approval` or other enforcing action to log-only (see
+[Trust boundary](../policies.md#trust-boundary)). A dry-run policy is exempt,
+because it executes nothing, so its verdicts still show the action it was
+configured with. The card says when promoting would only log, and the confirm
+dialog repeats it. Set `POLICY_SIGNING_SECRET` on the server and
+`DUNETRACE_POLICY_SECRET` on the agent, then re-save the policy.
 
 ## When there is nothing to promote
 

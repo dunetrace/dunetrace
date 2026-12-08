@@ -884,12 +884,18 @@ async def process_run(
             logger.warning("Conversation registry update failed for run_id=%s: %s", run_id, exc)
 
         # Custom detectors — run after built-ins, tracked separately.
-        # audit Finding 15: skip on reprocess — the custom signal is already deduped by
-        # the type-filter above, and re-running would duplicate custom_detector_results.
+        #
+        # They run on a reprocess too. A run first processed while stalled and
+        # reprocessed once it completes has to be judged on its whole event
+        # stream; skipping custom detectors there meant a condition that only
+        # became true with the later events was never evaluated. Both writes
+        # are idempotent per run: the signal is skipped when its type is
+        # already stored (existing_types, the same rule as the built-ins), and
+        # record_custom_detector_results counts each (detector, run) once. That
+        # also covers a retry after a later write in this function failed,
+        # which used to write the custom signal, and re-alert it, a second time.
         try:
-            custom_defs = (
-                await fetch_custom_detectors(org_id, agent_id) if not is_reprocess else None
-            )
+            custom_defs = await fetch_custom_detectors(org_id, agent_id)
             if custom_defs:
                 cdr_records = []
                 for cd in custom_defs:
@@ -908,7 +914,7 @@ async def process_run(
                             "fired": fired,
                         }
                     )
-                    if fired:
+                    if fired and result["failure_type"] not in existing_types:
                         if incomplete:
                             _mark_incomplete_custom(
                                 result, state.dropped_events, incomplete_reason or _REASON_SHED

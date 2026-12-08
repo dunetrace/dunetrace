@@ -78,6 +78,7 @@ try:
 except ImportError:
     _OTEL_AVAILABLE = False
 
+from dunetrace.finish_reasons import is_truncated
 from dunetrace.models import AgentEvent, EventType
 
 # ── ID derivation ───────────────────────────────────────────────────────────────
@@ -458,7 +459,7 @@ class DunetraceOTelExporter:
 
         if finish_reason:
             span.set_attribute("gen_ai.response.finish_reasons", [finish_reason])
-            span.set_attribute("dunetrace.llm.output_truncated", finish_reason == "length")
+            span.set_attribute("dunetrace.llm.output_truncated", is_truncated(finish_reason))
         if output_tokens:
             span.set_attribute("gen_ai.usage.output_tokens", output_tokens)
         if reasoning:

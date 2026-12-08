@@ -26,15 +26,30 @@ be evaluated in-path are the ones `trigger="signal"` policies can match.
 
 ## How a run gets evaluated
 
-1. `semantic_worker` polls the shared `events` table on a 5-second interval
-   (same poll-the-shared-table pattern `detector_worker`/`alerts_worker`
+1. `semantic_worker` polls the shared `events` table every 15 seconds
+   (`POLL_INTERVAL`; same poll-the-shared-table pattern `detector_worker`/`alerts_worker`
    already use — no message broker anywhere in this codebase) for
-   completed/errored runs it hasn't seen yet.
+   completed/errored runs it hasn't seen yet **and that the structural
+   detector has already processed**. Sampling reads the run's structural
+   signals, so it waits for them: picking a run up first sampled a failing
+   run at the 5% baseline instead of 100%, for good, since the decision is
+   recorded once. A run the detector has not reached within
+   `SEMANTIC_STRUCTURAL_WAIT_SECS` (default 600) is evaluated anyway, so a
+   stopped or backlogged detector delays semantic evaluation rather than
+   ending it.
 2. **Adaptive sampling** decides whether this specific run gets evaluated at
-   all — see below.
-3. If sampled in, the configured evaluators run against the run's own
-   events (never a second copy of your data — same events structural
-   detectors already read).
+   all — see below. A sampled run with nothing to evaluate (no input text, or
+   no LLM output text) is recorded as `no_evaluable_content` before any quota
+   is spent.
+3. The decision is recorded, then, if sampled in, the configured evaluators
+   run against the run's own events (never a second copy of your data — same
+   events structural detectors already read). Recording first makes
+   evaluation at most once per run: a crash or write failure part way through
+   loses that run's remaining findings instead of charging quota and every
+   evaluator again on the next poll. A failure writing one finding costs that
+   finding only, and one run's failure no longer abandons the rest of the
+   batch. The answer an evaluator judges is the agent's last LLM response,
+   never a tool's output.
 4. Any finding is grouped into its recurring pattern, checked against
    accumulated false-positive feedback, optionally re-checked by a second
    model if it's a HIGH-severity finding from an evaluator configured to
@@ -73,7 +88,7 @@ sampled rather than always evaluated. Rules, in priority order (config in
 
 | Rule | Default rate | Why |
 |---|---|---|
-| A structural detector already fired on this run | 100% | Augment a known problem with semantic context — highest value per evaluation |
+| A live structural detector already fired on this run | 100% | Augment a known problem with semantic context — highest value per evaluation. Shadow signals don't count: a detector still in shadow has unvalidated precision, and should not decide which runs get paid evaluation |
 | Agent flagged `semantic_critical=true` | 100% | Customer explicitly said this agent's correctness matters enough to always check |
 | Run had a retrieval event (`retrieval.called`/`retrieval.responded`) | 20% | RAG is the highest hallucination-risk pattern |
 | Everything else | 5% | Baseline coverage without evaluating every single run |
@@ -101,22 +116,35 @@ run-level; three (below) operate across a conversation:
 - **`HALLUCINATION`** — did the agent state something as fact that its own
   context doesn't support.
 - **`TASK_COMPLETION`** — did the agent actually do what it was asked, not
-  just respond plausibly (thoroughness of the right task).
+  just respond plausibly (thoroughness of the right task). Wrong facts and
+  unrelated extra material don't count against it; those are
+  `HALLUCINATION`'s and `OFF_TOPIC_DRIFT`'s. With no tool calls it judges the
+  response alone, so a direct, complete answer passes.
 - **`TASK_UNDERSTANDING_FAILURE`** — did the agent solve the *wrong* problem:
   its response addresses a different task than the user requested. Distinct from
   `TASK_COMPLETION` (which is about how fully the *right* task was done) and from
   `HALLUCINATION` (factuality). A fully-complete answer to the wrong question
-  fails this while passing the other two. Calibrated on 108 labeled runs (margin
-  0.21 vs 0.60 between wrong- and right-task; 0% false positives at the default
-  0.5 threshold, including partial / ambiguous / multi-part hard negatives) —
-  see `scripts/calibration/task_understanding_failure_calibration.md`.
+  fails this while passing the other two. A partial attempt at the right task,
+  or one with wrong facts, passes. Calibrated on 108 labeled runs: 0% false
+  positives and 96% recall at the default 0.5 threshold, including partial /
+  ambiguous / multi-part hard negatives (rescored on `claude-haiku-4-5`) — see
+  `scripts/calibration/task_understanding_failure_calibration.md`.
 - **`OFF_TOPIC_DRIFT`** — did the response start on the user's
   question and then wander off it (unrelated features, marketing, a tangent).
   Distinct from `TASK_UNDERSTANDING_FAILURE`: drift starts on-topic and loses
   the thread, rather than misreading the task from the start. Covering multiple
-  related aspects of a broad question is not drift. Calibrated on 100 runs (margin
-  0.44 vs 0.82; 0% false positives including broad multi-aspect answers at the
-  default 0.5 threshold) — see `scripts/calibration/off_topic_drift_calibration.md`.
+  related aspects of a broad question is not drift; one unrelated sentence of
+  pitch or tangent is. Judged from the question and the response only: wrong
+  facts, an unfinished answer and tool calls don't count. Calibrated on 100 runs
+  (margin 0.40 vs 0.90; 0% false positives including broad multi-aspect
+  answers, 100% recall, at the default 0.5 threshold; rescored on
+  `claude-haiku-4-5`) — see `scripts/calibration/off_topic_drift_calibration.md`.
+
+The three task and topic evaluators give DeepEval's GEval fixed evaluation steps
+and a score rubric rather than letting it write steps from a criteria paragraph.
+Generated steps let each evaluator judge its neighbours' questions, so one wrong
+answer fired three or four signals. Fixed steps also skip GEval's
+step-generation call: each of those evaluations is one LLM call, not two.
 
 The remaining **three** operate on conversations rather than single runs — see
 [Conversation-level evaluation](#conversation-level-evaluation) below:

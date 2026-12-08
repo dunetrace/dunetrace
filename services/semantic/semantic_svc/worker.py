@@ -24,6 +24,7 @@ import json
 import logging
 import time
 from datetime import datetime, timezone
+from typing import Any
 
 from dunetrace_schemas import metrics as _metrics
 from dunetrace_schemas.migrations import CURRENT_SCHEMA_VERSION
@@ -463,6 +464,7 @@ async def _run_evaluators(
     agent_version: str,
     org_id: str,
     evaluator_names: list[str] | None,
+    events: list[dict] | None = None,
 ) -> int:
     """Runs the configured evaluators (or all of them, if the agent has no
     override) against the run's reconstructed content. For each evaluator
@@ -470,9 +472,12 @@ async def _run_evaluators(
     recurring pattern (Phase 1.4.3), writes a failure_signals row (unless
     auto-suppressed), and groups it into its pattern (Phase 1.4.2). Returns
     the number of signals actually written (auto-suppressed findings don't
-    count).
+    count). ``events`` is the run's event stream when the caller already
+    fetched it (process_run does, to check the run is evaluable before it
+    spends quota).
     """
-    events = await fetch_run_events(org_id, run_id)
+    if events is None:
+        events = await fetch_run_events(org_id, run_id)
     run = build_evaluation_input(events)
     if run is None:
         return 0
@@ -498,107 +503,132 @@ async def _run_evaluators(
             _M_FAILURES.labels(where="evaluator").inc()
             logger.exception("Evaluator %s failed for run %s — skipping it", name, run_id)
             continue
-        # Logged regardless of whether it fired — see semantic_evaluation_log's
-        # schema comment for why failure_signals alone would undercount real
-        # spend (it only ever stores fired findings).
-        await log_semantic_evaluation(
-            org_id,
-            agent_id,
-            result.evaluator,
-            result.fired,
-            result.prompt_tokens,
-            result.completion_tokens,
-            result.cost_usd,
-        )
-        if not result.fired:
-            continue
-
-        confidence = result.confidence
-        rc_hash = root_cause_hash(result.reasoning)
-        fp_count = await fetch_signal_group_fp_count(org_id, agent_id, result.evaluator, rc_hash)
-        if fp_count >= _FP_SUPPRESS_THRESHOLD:
-            feedback_settings = await fetch_org_semantic_feedback_settings(org_id)
-            if feedback_settings["auto_suppress"]:
-                logger.info(
-                    "Suppressed by feedback (%d false positives) — evaluator=%s agent=%s",
-                    fp_count,
-                    result.evaluator,
-                    agent_id,
-                )
-                continue
-            confidence = max(0.0, confidence - _FP_CONFIDENCE_PENALTY)
-
-        severity = _severity_for_confidence(confidence)
-        second_opinion_evidence = None
-        if severity == "HIGH":
-            second_evaluator = _second_opinion_evaluators.get(name)
-            if second_evaluator is not None:
-                # A failed second opinion degrades to "no second opinion" — the
-                # primary finding still stands at HIGH. Confirming a finding is
-                # an enhancement; it must not be able to discard the finding it
-                # was meant to confirm.
-                try:
-                    second_result = await _observed_evaluate(
-                        second_evaluator,
-                        run,
-                        _second_opinion_providers.get(name, settings.SEMANTIC_LLM_PROVIDER),
-                    )
-                except Exception:
-                    _M_FAILURES.labels(where="second_opinion").inc()
-                    logger.exception(
-                        "Second opinion for %s failed on run %s — keeping the "
-                        "primary finding unconfirmed",
-                        name,
-                        run_id,
-                    )
-                    second_result = None
-            if second_evaluator is not None and second_result is not None:
-                await log_semantic_evaluation(
-                    org_id,
-                    agent_id,
-                    second_result.evaluator,
-                    second_result.fired,
-                    second_result.prompt_tokens,
-                    second_result.completion_tokens,
-                    second_result.cost_usd,
-                )
-                agreed = second_result.fired
-                if not agreed:
-                    severity = "MEDIUM"
-                second_opinion_evidence = {
-                    "ran": True,
-                    "agreed": agreed,
-                    "reasoning": second_result.reasoning,
-                    "prompt_tokens": second_result.prompt_tokens,
-                    "completion_tokens": second_result.completion_tokens,
-                    "cost_usd": second_result.cost_usd,
-                }
-
-        evidence = {
-            "reasoning": result.reasoning,
-            "prompt_tokens": result.prompt_tokens,
-            "completion_tokens": result.completion_tokens,
-            "cost_usd": result.cost_usd,
-        }
-        if second_opinion_evidence is not None:
-            evidence["second_opinion"] = second_opinion_evidence
-
-        signal_id = await write_semantic_signal(
-            evaluator=result.evaluator,
-            severity=severity,
-            run_id=run_id,
-            agent_id=agent_id,
-            agent_version=agent_version,
-            confidence=confidence,
-            evidence=evidence,
-            org_id=org_id,
-            shadow=implicit,
-        )
-        await record_signal_group_membership(
-            org_id, agent_id, result.evaluator, result.reasoning, signal_id, run_id
-        )
-        written += 1
+        # The evaluator has been paid for; what follows is DB writes. Contained
+        # so a write failure costs this finding, not the run's other
+        # evaluators (each billable too) or, through poll_once's gather, the
+        # whole batch.
+        try:
+            written += await _record_result(
+                name, result, run, run_id, agent_id, agent_version, org_id, implicit
+            )
+        except Exception:
+            _M_FAILURES.labels(where="write").inc()
+            logger.exception("Recording %s's result failed for run %s — skipping it", name, run_id)
     return written
+
+
+async def _record_result(
+    name: str,
+    result: Any,
+    run: Any,
+    run_id: str,
+    agent_id: str,
+    agent_version: str,
+    org_id: str,
+    implicit: bool,
+) -> int:
+    """Log one evaluator result's spend and, if it fired, write its signal.
+    Returns 1 if a signal was written, 0 if not (quiet, or auto-suppressed)."""
+    # Logged regardless of whether it fired — see semantic_evaluation_log's
+    # schema comment for why failure_signals alone would undercount real
+    # spend (it only ever stores fired findings).
+    await log_semantic_evaluation(
+        org_id,
+        agent_id,
+        result.evaluator,
+        result.fired,
+        result.prompt_tokens,
+        result.completion_tokens,
+        result.cost_usd,
+    )
+    if not result.fired:
+        return 0
+
+    confidence = result.confidence
+    rc_hash = root_cause_hash(result.reasoning)
+    fp_count = await fetch_signal_group_fp_count(org_id, agent_id, result.evaluator, rc_hash)
+    if fp_count >= _FP_SUPPRESS_THRESHOLD:
+        feedback_settings = await fetch_org_semantic_feedback_settings(org_id)
+        if feedback_settings["auto_suppress"]:
+            logger.info(
+                "Suppressed by feedback (%d false positives) — evaluator=%s agent=%s",
+                fp_count,
+                result.evaluator,
+                agent_id,
+            )
+            return 0
+        confidence = max(0.0, confidence - _FP_CONFIDENCE_PENALTY)
+
+    severity = _severity_for_confidence(confidence)
+    second_opinion_evidence = None
+    if severity == "HIGH":
+        second_evaluator = _second_opinion_evaluators.get(name)
+        if second_evaluator is not None:
+            # A failed second opinion degrades to "no second opinion" — the
+            # primary finding still stands at HIGH. Confirming a finding is
+            # an enhancement; it must not be able to discard the finding it
+            # was meant to confirm.
+            try:
+                second_result = await _observed_evaluate(
+                    second_evaluator,
+                    run,
+                    _second_opinion_providers.get(name, settings.SEMANTIC_LLM_PROVIDER),
+                )
+            except Exception:
+                _M_FAILURES.labels(where="second_opinion").inc()
+                logger.exception(
+                    "Second opinion for %s failed on run %s — keeping the "
+                    "primary finding unconfirmed",
+                    name,
+                    run_id,
+                )
+                second_result = None
+        if second_evaluator is not None and second_result is not None:
+            await log_semantic_evaluation(
+                org_id,
+                agent_id,
+                second_result.evaluator,
+                second_result.fired,
+                second_result.prompt_tokens,
+                second_result.completion_tokens,
+                second_result.cost_usd,
+            )
+            agreed = second_result.fired
+            if not agreed:
+                severity = "MEDIUM"
+            second_opinion_evidence = {
+                "ran": True,
+                "agreed": agreed,
+                "reasoning": second_result.reasoning,
+                "prompt_tokens": second_result.prompt_tokens,
+                "completion_tokens": second_result.completion_tokens,
+                "cost_usd": second_result.cost_usd,
+            }
+
+    evidence = {
+        "reasoning": result.reasoning,
+        "prompt_tokens": result.prompt_tokens,
+        "completion_tokens": result.completion_tokens,
+        "cost_usd": result.cost_usd,
+    }
+    if second_opinion_evidence is not None:
+        evidence["second_opinion"] = second_opinion_evidence
+
+    signal_id = await write_semantic_signal(
+        evaluator=result.evaluator,
+        severity=severity,
+        run_id=run_id,
+        agent_id=agent_id,
+        agent_version=agent_version,
+        confidence=confidence,
+        evidence=evidence,
+        org_id=org_id,
+        shadow=implicit,
+    )
+    await record_signal_group_membership(
+        org_id, agent_id, result.evaluator, result.reasoning, signal_id, run_id
+    )
+    return 1
 
 
 async def _maybe_run_conversation_evaluator(
@@ -729,6 +759,16 @@ async def process_run(
         run_id, structural, retrieval, agent_config, rates=_SAMPLING_RATES
     )
 
+    events = None
+    if sampled:
+        # Checked before quota: a run with no input or output text to judge
+        # used to consume a unit of the org's monthly quota, and the agent's
+        # budget, and then evaluate nothing.
+        events = await fetch_run_events(org_id, run_id)
+        if build_evaluation_input(events) is None:
+            sampled = False
+            reason = "no_evaluable_content"
+
     if sampled:
         month = _current_month()
 
@@ -770,17 +810,24 @@ async def process_run(
                 org_id, agent_id, agent_version, run_id, month, "agent_budget", budget_monthly
             )
 
+    # Recorded before any evaluator runs, so evaluation is at most once per
+    # run. Quota is already spent and every evaluator is a paid LLM call;
+    # recording the decision last meant any failure on the way (a write error,
+    # a crash, a restart mid-batch) left the run unrecorded, and the next poll
+    # charged quota and ran every evaluator again, writing duplicate signals.
+    # A run whose evaluation dies part way now loses those findings instead.
+    await mark_run_processed(run_id, agent_id, agent_version, org_id, sampled, reason)
+
     signals_written = 0
     if sampled:
         evaluator_names = agent_config.get("evaluators") if agent_config else None
         signals_written = await _run_evaluators(
-            run_id, agent_id, agent_version, org_id, evaluator_names
+            run_id, agent_id, agent_version, org_id, evaluator_names, events=events
         )
 
     # Phase 3.2 — isolated in its own try/except, same reasoning as
     # detector_svc's issue-tracking/custom-detector steps: a bug in
-    # conversation-level evaluation must never block this run's own
-    # sampling decision from being recorded.
+    # conversation-level evaluation must not cost this run's own findings.
     try:
         signals_written += await _maybe_run_conversation_evaluator(
             run_id, agent_id, agent_version, org_id
@@ -789,24 +836,43 @@ async def process_run(
         _M_FAILURES.labels(where="conversation").inc()
         logger.warning("Conversation evaluation failed for run_id=%s: %s", run_id, exc)
 
-    await mark_run_processed(run_id, agent_id, agent_version, org_id, sampled, reason)
     return sampled, signals_written
 
 
 async def poll_once() -> tuple[int, int, int]:
     """Returns (runs_seen, runs_sampled, signals_written)."""
-    runs = await fetch_unevaluated_runs(limit=settings.BATCH_SIZE)
+    runs = await fetch_unevaluated_runs(
+        limit=settings.BATCH_SIZE, structural_wait_secs=settings.STRUCTURAL_WAIT_SECS
+    )
     _M_BACKLOG.set(len(runs))
     if not runs:
         return 0, 0, 0
 
-    results = await asyncio.gather(
-        *[process_run(r["run_id"], r["agent_id"], r["agent_version"], r["org_id"]) for r in runs]
+    # return_exceptions: one run's failure is that run's, not the batch's.
+    # Without it the first exception propagated out of poll_once while the
+    # other runs' tasks carried on, and their results were never counted.
+    outcomes = await asyncio.gather(
+        *[process_run(r["run_id"], r["agent_id"], r["agent_version"], r["org_id"]) for r in runs],
+        return_exceptions=True,
     )
+    results = []
+    for r, outcome in zip(runs, outcomes):
+        if isinstance(outcome, BaseException):
+            if not isinstance(outcome, Exception):
+                raise outcome  # cancellation / shutdown
+            _M_FAILURES.labels(where="run").inc()
+            logger.error(
+                "Semantic processing failed for run %s: %s",
+                r["run_id"],
+                outcome,
+                exc_info=outcome,
+            )
+            continue
+        results.append(outcome)
     sampled_count = sum(1 for sampled, _ in results if sampled)
     signals_count = sum(count for _, count in results)
     _M_PROCESSED.labels(result="sampled").inc(sampled_count)
-    _M_PROCESSED.labels(result="skipped").inc(len(runs) - sampled_count)
+    _M_PROCESSED.labels(result="skipped").inc(len(results) - sampled_count)
     return len(runs), sampled_count, signals_count
 
 

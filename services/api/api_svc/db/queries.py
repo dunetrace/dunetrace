@@ -22,6 +22,7 @@ except ImportError:
 from api_svc.config import settings
 from api_svc.explain_common import _get_step_range
 from dunetrace.models import FailureSignal, FailureType, Severity
+from dunetrace.policies import in_path_signal_types
 from explainer_svc.explainer import coerce_failure_type, explain
 
 logger = logging.getLogger("dunetrace.api.db")
@@ -1652,6 +1653,7 @@ async def get_signal_by_id(org_id: str, signal_id: int) -> Optional[dict]:
         "shadow": row["shadow"],
         "co_signal_count": row["co_signal_count"],
         "source": row["source"],
+        "policy_enforceable": row["failure_type"] in in_path_signal_types(),
         "title": exp.title if exp else row["failure_type"],
         "what": exp.what if exp else "",
         "why_it_matters": exp.why_it_matters if exp else "",
@@ -1761,6 +1763,7 @@ async def list_signals(
             *params_paged,
         )
 
+    enforceable = in_path_signal_types()
     results = []
     for s in rows:
         evidence = s["evidence"]
@@ -1806,6 +1809,7 @@ async def list_signals(
                 "alerted": s["alerted"],
                 "shadow": s["shadow"],
                 "co_signal_count": s["co_signal_count"],
+                "policy_enforceable": s["failure_type"] in enforceable,
                 "title": exp.title if exp else s["failure_type"],
                 # Always returned: the aggregate views render this line, and it
                 # is 7% of the payload against suggested_fixes' 49%.
@@ -4448,6 +4452,9 @@ async def update_policy(org_id: str, policy_id: int, fields: dict) -> dict:
             "action",
             "priority",
             "enabled",
+            # Promotion (dry_run -> enforcing) is this field changing. Left out
+            # of the list, a PUT carrying it returned 200 and changed nothing.
+            "mode",
         }:
             continue
         params.append(value if key not in {"condition", "action"} else _json_mod.dumps(value))
@@ -4484,6 +4491,10 @@ async def update_policy(org_id: str, policy_id: int, fields: dict) -> dict:
                 row["enabled"],
                 row["priority"],
                 settings.POLICY_SIGNING_SECRET,
+                # Signed over the stored mode, not the default: any edit to a
+                # dry-run policy (a toggle included) re-signed it at v1/v2, and
+                # the SDK rejects a non-default mode on a signature below v3.
+                row["mode"] or "enforcing",
             )
             row = await conn.fetchrow(
                 "UPDATE policies SET signature = $1, sig_version = $2 WHERE id = $3 RETURNING *",

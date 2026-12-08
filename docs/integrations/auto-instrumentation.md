@@ -8,7 +8,7 @@ framework clients so their calls are tracked automatically — no manual
 ```python
 from dunetrace import Dunetrace
 
-dt = Dunetrace(api_key="dt_...")
+dt = Dunetrace(endpoint="http://localhost:8001")   # or set DUNETRACE_ENDPOINT
 dt.init(agent_id="my-agent")   # patches every installed supported framework
 
 # Patching alone emits nothing. The patches attach to an OPEN run, so the
@@ -342,7 +342,9 @@ crash hooks are installed. Entry-point runs and the middleware are unaffected.
 export DUNETRACE_DSN=https://<api_key>@ingest.example.com
 ```
 
-`Dunetrace()` reads the endpoint and the key from it. An explicit `endpoint`
+`Dunetrace()` reads the endpoint and the key from it. With no DSN, no
+`DUNETRACE_ENDPOINT` and no `endpoint` argument, the constructor raises
+`MissingEndpointError` naming the fix: there is no default. An explicit `endpoint`
 or `api_key` argument, or `DUNETRACE_ENDPOINT` / `DUNETRACE_API_KEY`, wins over
 the corresponding part of the DSN. The key still travels as a bearer token;
 the DSN is a convenience, and the SDK never logs it whole.

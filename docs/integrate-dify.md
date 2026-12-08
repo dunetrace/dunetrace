@@ -26,7 +26,7 @@ import time
 from dunetrace import Dunetrace
 from dify_client import Client, models
 
-dt = Dunetrace()   # local dev, no API key needed
+dt = Dunetrace(endpoint="http://localhost:8001")   # local stack, no API key needed
 dify_client = Client(api_key="your-dify-api-key", api_base="https://api.dify.ai/v1")
 
 def chat_with_dify(query: str, user_id: str) -> str:

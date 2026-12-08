@@ -174,6 +174,10 @@ export interface EventSink {
 }
 
 export interface ClientOptions {
+  /** Ingest API base URL, e.g. `http://localhost:8001` for the local stack.
+   *  Falls back to env `DUNETRACE_ENDPOINT`, then to the endpoint in a DSN.
+   *  There is no default: with none of them set (and no `emitter`) the
+   *  constructor throws `MissingEndpointError` naming the fix. */
   endpoint?:        string;
   apiKey?:          string;
   /** `https://<api_key>@host[:port][/path]`, env `DUNETRACE_DSN`: endpoint

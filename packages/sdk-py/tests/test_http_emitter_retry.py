@@ -255,7 +255,10 @@ class TestShipOutcome(unittest.TestCase):
             with self.assertLogs("dunetrace", level="WARNING") as logs:
                 self.assertFalse(emitter.ship(_batch("r1")))
         self.assertEqual(emitter.pending_events, 1)
-        self.assertIn("docker compose up", logs.output[0])
+        # The hint has to work from a bare `pip install`, where there is no
+        # compose file on disk: it starts from the clone.
+        self.assertIn("git clone https://github.com/dunetrace/dunetrace", logs.output[0])
+        self.assertIn("docker compose -f docker-compose.ghcr.yml up -d", logs.output[0])
 
     def test_timeout_and_reset_are_retryable(self):
         for exc in (TimeoutError("timed out"), ConnectionResetError("reset"), OSError("boom")):

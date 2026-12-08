@@ -37,6 +37,7 @@ import urllib.error
 from unittest.mock import MagicMock, patch
 
 from dunetrace import Dunetrace
+from dunetrace.emitters import NoopBatchingEmitter
 from dunetrace.detector_config import (
     BASELINE_FIELDS,
     BUDGET_CAPS,
@@ -587,12 +588,28 @@ class TestClientFetch(unittest.TestCase):
         fetch.assert_not_called()
 
     def test_local_client_never_fetches(self):
-        c = _client(api_key="")
+        # Local-only means no endpoint (a custom emitter), not no key.
+        c = _client(endpoint="", emitter=NoopBatchingEmitter())
         try:
             with patch("urllib.request.urlopen") as urlopen:
                 c._fetch_detector_config("agent-1")
                 c._fetch_remote_config("agent-1")
             urlopen.assert_not_called()
+        finally:
+            c.shutdown(timeout=1)
+
+    def test_keyless_client_fetches_without_an_auth_header(self):
+        """The quickstart sets no key and a dev-mode backend serves keyless
+        fetches, as it does keyless ingest. Gating the fetch on a key left that
+        client on class-default thresholds and without any remote policy."""
+        with patch.dict(os.environ, {"DUNETRACE_API_KEY": ""}):
+            c = _client(api_key="")
+        try:
+            with patch("urllib.request.urlopen") as urlopen:
+                urlopen.return_value = _response(_config())
+                c._fetch_detector_config("agent-1")
+            urlopen.assert_called_once()
+            self.assertIsNone(urlopen.call_args.args[0].get_header("Authorization"))
         finally:
             c.shutdown(timeout=1)
 
@@ -809,8 +826,7 @@ class TestStalenessOnTheWire(unittest.TestCase):
         self.assertTrue(payload["detector_config_stale"])
 
     def test_local_only_client_is_never_stale(self):
-        with patch.dict(os.environ, {"DUNETRACE_API_KEY": ""}):
-            c, exp = self._reporting_client(api_key="")
+        c, exp = self._reporting_client(endpoint="", emitter=NoopBatchingEmitter())
         payload = self._evaluate(c, exp)
         self.assertFalse(payload["detector_config_stale"])
         self.assertIsNone(payload["detector_config_age_s"])

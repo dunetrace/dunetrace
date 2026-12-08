@@ -26,7 +26,7 @@ from agents import Agent, Runner
 from dunetrace import Dunetrace
 from dunetrace.integrations.openai_agents import add_dunetrace_processor
 
-dt = Dunetrace()   # local dev, no API key needed
+dt = Dunetrace(endpoint="http://localhost:8001")   # local stack, no API key needed
 
 agent = Agent(name="my-agent", instructions="You are helpful.", model="gpt-4o-mini")
 

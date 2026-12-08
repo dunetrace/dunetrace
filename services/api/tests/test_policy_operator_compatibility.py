@@ -40,6 +40,38 @@ STOP = ActionModel(type="stop")
 APPROVE = ActionModel(type="require_approval")
 
 
+class TestSignalTypeMustBeProducedInPath(unittest.TestCase):
+    """The dashboard's Incidents page offered '+ Create policy' for semantic
+    findings; the policy stored, showed as active, and could never fire."""
+
+    def test_semantic_type_is_rejected(self):
+        with self.assertRaises(HTTPException) as e:
+            _validate(_cond(trigger="signal", operator="contains", value="HALLUCINATION"), LOG, "p")
+        self.assertEqual(e.exception.status_code, 422)
+        self.assertIn("can never fire", e.exception.detail)
+
+    def test_in_path_type_is_accepted(self):
+        _validate(_cond(trigger="signal", operator="contains", value="TOOL_LOOP"), LOG, "p")
+
+
+class TestSignalsCarryPolicyEnforceable(unittest.TestCase):
+    """The flag the dashboard reads to decide whether to offer a policy."""
+
+    def test_flag_follows_the_in_path_set(self):
+        from dunetrace.policies import in_path_signal_types
+
+        known = in_path_signal_types()
+        self.assertIn("TOOL_LOOP", known)
+        for name in ("HALLUCINATION", "DELEGATION_LOOP", "CUSTOM_LATE_TOOLS"):
+            self.assertNotIn(name, known)
+
+    def test_schema_defaults_to_false(self):
+        from api_svc.schemas import SignalDetail
+
+        fields = getattr(SignalDetail, "model_fields", None) or SignalDetail.__dataclass_fields__
+        self.assertIn("policy_enforceable", fields)
+
+
 class TestSignalTriggerOperatorRejected(unittest.TestCase):
     """`signal` is list-valued (run_context.py:1049), so `contains` is the only
     operator that means anything against it."""

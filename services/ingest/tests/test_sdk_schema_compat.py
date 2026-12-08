@@ -84,7 +84,9 @@ def _record_a_full_run() -> list:
     lifecycle runs offline and instantly; policy_evaluation_reporting is on so a
     policy.evaluated record is shipped alongside policy.triggered."""
     emitted = []
-    sdk_client = DunetraceClient(api_key="dt_dev_test", policy_evaluation_reporting=True)
+    sdk_client = DunetraceClient(
+        endpoint="http://localhost:8001", api_key="dt_dev_test", policy_evaluation_reporting=True
+    )
     sdk_client._ship = lambda batch: emitted.extend(batch)
 
     # Stub the approval backend so request_approval runs fully offline. A mutable

@@ -56,14 +56,14 @@ Semantic findings never trigger a policy — see
 | `OVERSIZED_TOOL_ARGUMENTS` | Tool call arguments exceed maximum character limit (default 10,000) | MEDIUM |
 | `UNGROUNDED_DESTINATION` | A tool call sends to an email/URL/domain that appears nowhere in the run's trusted inputs | HIGH/CRITICAL |
 | `UNRESOLVED_AMBIGUITY` | An irreversible tool acted on 1 of N candidates from an earlier lookup when the request distinguished none of them ⁵ | MEDIUM/HIGH |
-| `TOOL_LOOP` | Same tool called ≥3× in a 5-tool-call window | HIGH |
-| `TOOL_THRASHING` | Agent alternates between exactly two tools | HIGH |
+| `TOOL_LOOP` | Same tool called ≥3× within any 5 consecutive tool calls, anywhere in the run ⁶ | HIGH |
+| `TOOL_THRASHING` | Agent alternates between exactly two tools for 6 consecutive tool calls, anywhere in the run ⁶ | HIGH |
 | `SCATTERSHOT_TOOL_USE` | Run fans out across ≥6 distinct tools, repeats them (≥1.5 calls per tool), and never declares a final answer ⁴ | MEDIUM |
-| `LLM_TRUNCATION_LOOP` | `finish_reason=length` fires ≥2 times | HIGH |
+| `LLM_TRUNCATION_LOOP` | A truncated response (`finish_reason` `length`, `max_tokens`, ...) ≥2 times ⁷ | HIGH |
 | `SILENT_TRUNCATION` | A single response was truncated (`finish_reason=length`/`max_tokens`) and the agent used it without retrying | MEDIUM/HIGH |
 | `MODEL_FALLBACK_DRIFT` | The run's LLM model silently switched to a less capable one (e.g. `gpt-4o`→`gpt-4o-mini`), often under rate limiting | MEDIUM |
 | `RETRY_STORM` | Same tool fails 3+ times in a row without subsequent recovery | HIGH |
-| `EMPTY_LLM_RESPONSE` | Model returned zero-length output with `finish_reason=stop` | HIGH |
+| `EMPTY_LLM_RESPONSE` | Model returned zero-length output with a normal stop (`stop`, `end_turn`, ...) ⁷ | HIGH |
 | `CASCADING_TOOL_FAILURE` | 3+ consecutive failures across 2+ distinct tools | HIGH |
 | `PROMPT_INJECTION_SIGNAL` | Input matches known injection / jailbreak patterns ² | CRITICAL |
 | `PREMATURE_TERMINATION` | Agent claims success right after a tool call it made actually failed | HIGH/CRITICAL |
@@ -164,6 +164,22 @@ siblings?" — which is a question grounding cannot ask and cannot answer. The
 practical consequence is that the two families need different surfaces: a
 grounding surface rightly includes the system prompt and tool output, and a
 warrant surface must exclude both. See the [full write-up](#unresolved_ambiguity).
+
+⁶ **The whole run is scanned, latest window first.** The worker evaluates a run
+once, at its end. Looking only at the last 5 (or 6) tool calls missed every loop
+the agent later broke out of: eight identical searches followed by five other
+calls read as a clean run. The signal's `step_index` is the last call of the
+latest qualifying window.
+
+⁷ **Every provider's spelling counts.** Providers name the same outcomes
+differently: a truncated response is `length` for OpenAI and Mistral and
+`max_tokens` for Anthropic; a normal stop is `stop` or `end_turn`. All checks go
+through one shared list (`dunetrace/finish_reasons.py`, compared
+case-insensitively), so `LLM_TRUNCATION_LOOP`, `SILENT_TRUNCATION`,
+`EMPTY_LLM_RESPONSE`, `FIRST_STEP_FAILURE`, `INSTRUMENTATION_DEGRADED`, the
+custom-detector metric `finish_reason_length_count` and the OTel
+`dunetrace.llm.output_truncated` attribute agree. Comparing against OpenAI's
+strings alone left the first four unable to fire for Anthropic agents.
 
 ---
 
@@ -316,7 +332,7 @@ Custom detectors support two kinds of conditions, freely mixed in the same detec
 | `token_growth_ratio` | Ratio of last-call tokens to first-call tokens |
 | `total_latency_ms` | Total wall-clock run duration in milliseconds |
 | `steps_since_last_tool` | Steps since the last tool call (measures reasoning stalls) |
-| `finish_reason_length_count` | Number of LLM calls that ended with `finish_reason=length` |
+| `finish_reason_length_count` | Number of LLM calls that were truncated (`finish_reason` `length`, `max_tokens`, or another provider's spelling) |
 | `tool_failure_rate` | Fraction of tool calls that returned an error |
 | `avg_llm_latency_ms` | Mean per-LLM-call latency in milliseconds |
 | `max_step_latency_ms` | Latency of the single slowest step |
@@ -363,6 +379,14 @@ curl "http://localhost:8002/v1/custom-detectors/1/shadow-stats" \
 ```
 
 A fire rate above ~5–10% on production traffic is usually a good sign the detector is catching something real. Review the sample runs in the dashboard to check for false positives before activating.
+
+Each detector counts a run once. A run is evaluated again when the worker
+retries it after a failure, or when it was first processed while stalled and
+then completes; the second evaluation does not add to `total_runs`, and a result
+that turns from not fired to fired is counted once. A custom signal whose type
+the run already has is not written again, so a retry cannot alert twice.
+Custom detectors used to be skipped entirely on that stalled-then-completed
+reprocess, so a condition that needed the run's later events never fired.
 
 ### Lifecycle
 

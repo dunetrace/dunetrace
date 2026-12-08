@@ -16,7 +16,7 @@ import unittest
 from contextlib import redirect_stdout
 from unittest.mock import patch
 
-from dunetrace.client import Dunetrace
+from dunetrace.client import Dunetrace, MissingEndpointError
 from dunetrace.emitters import (
     USER_AGENT,
     BatchingEmitter,
@@ -208,37 +208,83 @@ class TestDunetraceEmitterWiring(unittest.TestCase):
         client.shutdown(timeout=1)
 
     def test_noop_emitter_disables_http_shipping_end_to_end(self):
-        """The documented way to disable HTTP shipping — no network call is ever made."""
-        client = Dunetrace(emitter=NoopBatchingEmitter())
-        with client.run("agent-1") as run:
-            run.tool_called("search", {"q": "x"})
+        """The documented way to run without a backend — no network call is ever
+        made. With no endpoint there is nothing to fetch policies from either."""
+        with patch.dict(os.environ, {"DUNETRACE_ENDPOINT": "", "DUNETRACE_DSN": ""}):
+            client = Dunetrace(emitter=NoopBatchingEmitter())
         with patch("urllib.request.urlopen") as mock_urlopen:
+            with client.run("agent-1") as run:
+                run.tool_called("search", {"q": "x"})
             client.flush(block=True, timeout=2)
         mock_urlopen.assert_not_called()
         client.shutdown(timeout=1)
 
 
-# ── endpoint resolution fix (is not None, not `endpoint or ...`) ────────────────
+# ── endpoint resolution: no default, fail loudly ────────────────────────────
+
+
+_NO_ENDPOINT_ENV = {"DUNETRACE_ENDPOINT": "", "DUNETRACE_DSN": ""}
 
 
 class TestEndpointResolution(unittest.TestCase):
-    def test_omitted_endpoint_defaults_to_localhost(self):
-        client = Dunetrace(api_key="dt_test")
-        self.assertEqual(client._emitter._ingest_url, "http://localhost:8001/v1/ingest")
-        client.shutdown(timeout=1)
+    """There is no default endpoint. The SDK used to fall back to
+    http://localhost:8001, so a pip install with no backend running shipped
+    into nothing and the agent ran on as if observed."""
 
-    def test_explicit_empty_string_endpoint_is_taken_literally(self):
-        """Post-fix: endpoint="" is no longer silently replaced by the localhost
-        default — `is not None`, not `endpoint or ...`. Disabling shipping is done
-        via emitter=NoopBatchingEmitter(), not a magic endpoint value."""
-        client = Dunetrace(endpoint="", api_key="dt_test")
-        self.assertEqual(client._emitter._ingest_url, "/v1/ingest")
+    def test_unconfigured_client_raises_naming_the_fix(self):
+        with patch.dict(os.environ, _NO_ENDPOINT_ENV):
+            with self.assertRaises(MissingEndpointError) as cm:
+                Dunetrace(api_key="dt_test")
+        msg = str(cm.exception)
+        # Every way out is named: the env var, the argument, how to start a
+        # backend from a bare pip install, and how to run without one.
+        self.assertIn("DUNETRACE_ENDPOINT=http://localhost:8001", msg)
+        self.assertIn('Dunetrace(endpoint="http://localhost:8001")', msg)
+        self.assertIn("git clone https://github.com/dunetrace/dunetrace", msg)
+        self.assertIn("docker compose -f docker-compose.ghcr.yml up -d", msg)
+        self.assertIn("emitter=NoopBatchingEmitter()", msg)
+
+    def test_error_is_a_value_error(self):
+        # Callers that already guard construction with `except ValueError`
+        # keep working.
+        self.assertTrue(issubclass(MissingEndpointError, ValueError))
+
+    def test_explicit_empty_endpoint_raises_and_does_not_fall_through_to_env(self):
+        with patch.dict(os.environ, {"DUNETRACE_ENDPOINT": "http://from-env:8001"}):
+            for empty in ("", "   "):
+                with self.assertRaises(MissingEndpointError):
+                    Dunetrace(endpoint=empty, api_key="dt_test")
+
+    def test_env_endpoint_used(self):
+        with patch.dict(os.environ, {"DUNETRACE_ENDPOINT": "http://from-env:8001/"}):
+            client = Dunetrace(api_key="dt_test")
+        self.assertEqual(client._emitter._ingest_url, "http://from-env:8001/v1/ingest")
         client.shutdown(timeout=1)
 
     def test_explicit_endpoint_used_verbatim(self):
         client = Dunetrace(endpoint="http://example.com:9000", api_key="dt_test")
         self.assertEqual(client._emitter._ingest_url, "http://example.com:9000/v1/ingest")
         client.shutdown(timeout=1)
+
+    def test_custom_emitter_needs_no_endpoint_and_remote_calls_go_quiet(self):
+        """emitter= is the supported way to run without a backend. With no
+        endpoint, the calls that would need one — remote policy and detector
+        config fetches, deploy markers — make no request."""
+        with patch.dict(os.environ, _NO_ENDPOINT_ENV):
+            client = Dunetrace(emitter=NoopBatchingEmitter(), api_key="dt_test")
+        try:
+            self.assertEqual(client._ingest_url, "")
+            with patch("urllib.request.urlopen") as mock_urlopen:
+                with client.run("agent-x") as run:
+                    run.final_answer()
+                client._fetch_policies("agent-x")
+                with self.assertLogs("dunetrace", level="WARNING") as logs:
+                    client.mark_deploy("agent-x", version="v1")
+                client.flush(block=True, timeout=2)
+            mock_urlopen.assert_not_called()
+            self.assertIn("no ingest endpoint configured", "\n".join(logs.output))
+        finally:
+            client.shutdown(timeout=1)
 
 
 if __name__ == "__main__":

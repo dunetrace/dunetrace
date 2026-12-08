@@ -13,6 +13,25 @@ a tool-loop problem, you have runs that prove it, and a policy capping tool
 calls has an obvious right threshold. If you are guessing at both the condition
 and the threshold, dry run will tell you, but you will spend a week on it.
 
+In the dashboard: **Policies → + New policy**, trigger *Tool call count*,
+operator *>*, value `8`, action *Stop run*, **Mode: Dry run**. Or over the API:
+
+```bash
+curl -X POST localhost:8002/v1/policies \
+  -H "Authorization: Bearer $DUNETRACE_ADMIN_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "cap-tool-calls", "agent_id": "billing-agent",
+       "condition": {"trigger": "tool_call_count", "operator": "gt", "value": 8},
+       "action": {"type": "stop", "params": {"message": "Tool call cap reached."}},
+       "mode": "dry_run"}'
+```
+
+That is the whole policy. Nine tool calls in one run stops it. Agents pick it
+up at their next run start, within 60 seconds; no code change and no API key on
+a local dev stack.
+
+The same policy can live in your code instead:
+
 ```python
 dt.add_policy(
     name="cap-tool-calls",
@@ -22,7 +41,9 @@ dt.add_policy(
 )
 ```
 
-That is the whole policy. Nine tool calls in one run stops it.
+It records the same verdicts, and each run's detail shows them, but it has no
+row in **Policies**, so steps 3 and 4 below have no card to read or promote.
+You arm it by changing `mode` in your code.
 
 If the condition can never fire, registration fails immediately with an error
 that names the fix. That is deliberate: a policy that registers and sits inert

@@ -1,4 +1,4 @@
-export { Dunetrace } from "./client.js";
+export { Dunetrace, MissingEndpointError } from "./client.js";
 export { getCurrentRun, resolveRun, openEntryRun, type EntryRunHandle } from "./context.js";
 export { parseDsn, dsnHost, type ParsedDsn } from "./dsn.js";
 export {
