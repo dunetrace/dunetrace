@@ -2,7 +2,7 @@
 
 ![Dunetrace](dunetrace.png)
 
-**Runtime reliability for AI agents. Structural and semantic detection, runtime prevention, native root cause, and one-click fixes.**
+**Runtime reliability for AI agents. Catch failures while the run is still open, and block the ones that cost you.**
 
 [![PyPI version](https://img.shields.io/pypi/v/dunetrace.svg)](https://pypi.org/project/dunetrace/)
 [![npm version](https://img.shields.io/npm/v/dunetrace.svg)](https://www.npmjs.com/package/dunetrace)
