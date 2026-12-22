@@ -178,6 +178,8 @@ export class Dunetrace {
    *  flush's own async work settles, and without this it would start a second
    *  flush on top of the first. */
   private _exitFlushing = false;
+  /** An emitter.retryPending() call is in flight. See _retryPending. */
+  private _retrying = false;
   /** Runs this client opened on its own, by run id, with their idle timers.
    *  See _openImplicitRun for how they end. */
   private _implicitOpen = new Map<string, ImplicitHandle>();
@@ -565,7 +567,8 @@ export class Dunetrace {
       _markRecorded(err);
       // Node exits right after an uncaught exception without firing
       // beforeExit, and the drain timer is unref'd, so an async flush never
-      // happens. Deliver what is buffered synchronously, when the emitter can.
+      // happens. Deliver what is buffered synchronously, when the emitter can
+      // (DurableRetryEmitter writes it to its disk queue when it cannot send).
       const ship = this._emitter.shipSync;
       if (typeof ship === "function") {
         try { ship.call(this._emitter, this._buffer.drainAll()); } catch { /* crash path: never throw */ }
@@ -840,8 +843,39 @@ export class Dunetrace {
     // client built with a custom emitter and no endpoint still drains to it
     // (flush() never checked either).
     const batch = this._buffer.drain(100);
-    if (batch.length === 0) return;
-    this._emitter.ship(batch).catch(() => {});
+    if (batch.length === 0) {
+      this._retryPending();
+      return;
+    }
+    // Nothing awaits this, and it runs from a timer in the customer's
+    // process: a custom emitter that throws instead of rejecting, or returns
+    // something that is not a promise, must cost the batch, not the agent.
+    try {
+      Promise.resolve(this._emitter.ship(batch)).catch(() => {});
+    } catch {
+      /* the emitter broke its never-throw contract; the batch is lost */
+    }
+  }
+
+  /**
+   * Nothing new to send: give the emitter its turn at anything it holds for
+   * retry (DurableRetryEmitter's disk queue), so a backlog that comes due
+   * while the agent is idle is delivered without waiting for the next event.
+   * The emitter keeps its own retry cadence; this only offers it the chance.
+   * Never two at once: a tick that finds a call still in flight skips, rather
+   * than stacking one every flush interval behind a slow backend.
+   */
+  private _retryPending(): void {
+    if (this._retrying) return;
+    const retry = this._emitter.retryPending;
+    if (typeof retry !== "function") return;
+    this._retrying = true;
+    const done = (): void => { this._retrying = false; };
+    try {
+      Promise.resolve(retry.call(this._emitter)).then(done, done);
+    } catch {
+      done();
+    }
   }
 
   private _writeJsonLine(event: AgentEvent): void {

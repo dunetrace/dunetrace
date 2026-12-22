@@ -307,6 +307,16 @@ const dt = new Dunetrace({
 
 Requires the optional peer dependency `better-sqlite3` (`npm install better-sqlite3`) — its synchronous API matches this emitter's own single-threaded access pattern. If it isn't installed, or the queue file can't be created, `DurableRetryEmitter` degrades to "failed batches are dropped" (a warning is logged once) rather than crashing the host application.
 
+**What gets queued.** Only failures another attempt could fix: network errors, timeouts, HTTP 5xx, 408 and 429. Any other non-2xx (400, 401, 403, 413, 422 ...) means ingest refused the batch itself and would refuse a retry the same way, so the batch is dropped and `HttpBatchEmitter` logs its status and event count, at most once a minute (never the API key or event contents). A queued batch that comes back refused is deleted and the queue moves on, so one bad batch can't hold up the ones behind it. A stale API key shows up as that warning, not as a queue filling your disk. A custom inner emitter can say which of its failures are permanent by implementing `shipWithOutcome()`, which resolves to a `ShipOutcome` (`"delivered" | "retryable" | "rejected"`); one that implements only `ship()` has every `false` treated as retryable.
+
+**When it retries.** Oldest first, every `retryIntervalMs` ± jitter: before each new batch, and from the client's drain tick when there is nothing new to send, so an agent that goes idle after an outage still empties its queue once ingest is back. A pass stops at the first retryable failure, to keep order. Only one pass runs at a time, and every event keeps its `event_id` across retries, which ingest uses to drop duplicates.
+
+**Crashes.** On an uncaught exception the client records `run.errored` and hands everything still buffered to the emitter synchronously, since Node exits without running async work. `DurableRetryEmitter` tries to POST it; if that fails (backend down, a 2s timeout), it writes the batch to the queue before the process dies, and the next process on that queue delivers it. The crash hook is installed when implicit runs are on (the default). A batch whose async POST was already in flight when the process died is not covered, and `process.exit()` or a fatal signal still loses the buffer.
+
+**Containers.** The default path is inside the container's writable layer, which is lost whenever the container is recreated (a redeploy, a Kubernetes container restart). To keep the queue across those, mount a volume that outlives the container and point `queuePath` or `DUNETRACE_QUEUE_PATH` at it. On a read-only root filesystem with no writable path, the emitter falls back to dropping failed batches, with a warning.
+
+**One queue file per process.** Two live processes on the same file would both drain it and send the same batches twice. With several workers (Node cluster, PM2, replicas sharing a volume), give each its own `queuePath`, and keep each worker's path the same across its restarts so the new process finds the old one's backlog: derive it from a stable slot such as PM2's `NODE_APP_INSTANCE` or a StatefulSet pod name, not from the PID.
+
 | Option | Default | Description |
 |---|---|---|
 | `queuePath` | `~/.dunetrace/queue-ts.db` | Also configurable via `DUNETRACE_QUEUE_PATH` env var. Deliberately a different filename from the Python SDK's `queue.db` — a mixed-language deployment sharing `~/.dunetrace/` can't have one SDK corrupt the other's queue file. |
@@ -314,7 +324,7 @@ Requires the optional peer dependency `better-sqlite3` (`npm install better-sqli
 | `maxQueueBytes` | `100 * 1024 * 1024` (100MB) | Whichever cap (events or bytes) is hit first triggers eviction |
 | `retryIntervalMs` | `30_000` | How often the backlog is retried, ± jitter |
 | `retryJitterMs` | `5_000` | Prevents a thundering herd if many instances reconnect together |
-| `maxBatchesPerRetry` | `50` | Backlog batches retried per `ship()` call, oldest first — stops at the first failure rather than skipping ahead, since order matters more than exhausting the backlog in one pass |
+| `maxBatchesPerRetry` | `50` | Backlog batches retried per pass, oldest first — a pass stops at the first retryable failure rather than skipping ahead, since order matters more than exhausting the backlog in one pass |
 
 Node.js only — there is no browser build of this SDK today (`engines.node >= 22`, CommonJS, no bundler target), so there's no IndexedDB fallback to reach for.
 

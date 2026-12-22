@@ -21,6 +21,7 @@ export {
   DurableRetryEmitter,
   DEFAULT_QUEUE_PATH,
   type BatchEmitter,
+  type ShipOutcome,
 } from "./emitters.js";
 export {
   instrumentGenerateTextOptions,
