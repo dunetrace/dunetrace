@@ -404,6 +404,19 @@ class TestHermesPolicies(unittest.TestCase):
         self._start()
         self.assertIsNone(self._pre())
 
+    def test_a_stop_that_fires_during_the_wait_still_blocks(self):
+        self._gate("granted")
+        self._stop_after(2)
+        granted = self.dt._get_approval
+
+        def decide(approval_id):
+            self._pre("c2", tool="search")  # the second call: fires the stop
+            return granted(approval_id)
+
+        self.dt._get_approval = decide
+        self._start()
+        self.assertEqual(self._pre()["action"], "block")
+
     def test_unreachable_approval_service_blocks(self):
         self._gate("granted")
 

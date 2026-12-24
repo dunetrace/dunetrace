@@ -11,6 +11,7 @@ Run:
 from __future__ import annotations
 
 import os
+import asyncio
 import unittest
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -110,6 +111,26 @@ class TestRetry(_Worker):
         ):
             await self._poll([_row()])
         other.evaluate.assert_not_called()
+
+    async def test_one_broken_row_does_not_cost_the_others_their_retry(self):
+        self.clear.side_effect = [RuntimeError("db"), None]
+        due = [_row(), _row(run_id="r2")]
+        self.assertEqual(await self._poll(due), (0, 0, 1))
+
+    async def test_new_runs_do_not_wait_for_retries(self):
+        new_run_done = asyncio.Event()
+
+        async def retry(*a, **k):
+            await asyncio.wait_for(new_run_done.wait(), 5)
+            return 1
+
+        async def process(*a):
+            new_run_done.set()
+            return True, 1
+
+        run = {"run_id": "new", "agent_id": "a", "agent_version": "v", "org_id": "o"}
+        with patch(_W + "_run_evaluators", retry), patch(_W + "process_run", process):
+            self.assertEqual(await self._poll([_row()], [run]), (1, 1, 2))
 
     async def test_a_broken_queue_does_not_stop_new_runs(self):
         run = {"run_id": "new", "agent_id": "a", "agent_version": "v", "org_id": "o"}

@@ -869,14 +869,16 @@ async def process_run(
     return sampled, signals_written
 
 
-async def _retry_failed_evaluations() -> int:
-    """Re-run evaluators whose call failed earlier. Returns signals written.
+# Per poll. Retries share threads with new runs, so a backlog left by an outage
+# is worked off gradually.
+_RETRY_BATCH_SIZE = 20
 
-    No quota is charged: the unit was spent when the run was sampled, and it
-    bought nothing."""
-    written = 0
-    for row in await claim_due_evaluations(settings.BATCH_SIZE):
-        written += await _run_evaluators(
+
+async def _retry_evaluation(row: dict) -> int:
+    """Isolated per row: claiming already spent an attempt on every row in the
+    batch, so one that fails must not cost the others theirs."""
+    try:
+        return await _run_evaluators(
             row["run_id"],
             row["agent_id"],
             row["agent_version"],
@@ -884,7 +886,25 @@ async def _retry_failed_evaluations() -> int:
             [row["evaluator"]],
             attempt=row["attempts"],
         )
-    return written
+    except Exception:
+        _M_FAILURES.labels(where="retry").inc()
+        logger.exception("Retrying %s failed for run %s", row["evaluator"], row["run_id"])
+        return 0
+
+
+async def _retry_failed_evaluations() -> int:
+    """Re-run evaluators whose call failed earlier. Returns signals written.
+
+    No quota is charged: the unit was spent when the run was sampled, and it
+    bought nothing."""
+    try:
+        due = await claim_due_evaluations(min(_RETRY_BATCH_SIZE, settings.BATCH_SIZE))
+    except Exception:
+        # New runs matter more than old retries.
+        _M_FAILURES.labels(where="retry").inc()
+        logger.exception("Could not read the retry queue")
+        return 0
+    return sum(await asyncio.gather(*[_retry_evaluation(row) for row in due]))
 
 
 async def poll_once() -> tuple[int, int, int]:
@@ -893,22 +913,19 @@ async def poll_once() -> tuple[int, int, int]:
         limit=settings.BATCH_SIZE, structural_wait_secs=settings.STRUCTURAL_WAIT_SECS
     )
     _M_BACKLOG.set(len(runs))
-    try:
-        retried_signals = await _retry_failed_evaluations()
-    except Exception:
-        # New runs matter more than old retries.
-        _M_FAILURES.labels(where="retry").inc()
-        logger.exception("Retrying failed evaluations failed")
-        retried_signals = 0
-    if not runs:
-        return 0, 0, retried_signals
-
     # return_exceptions: one run's failure is that run's, not the batch's.
     # Without it the first exception propagated out of poll_once while the
     # other runs' tasks carried on, and their results were never counted.
-    outcomes = await asyncio.gather(
-        *[process_run(r["run_id"], r["agent_id"], r["agent_version"], r["org_id"]) for r in runs],
-        return_exceptions=True,
+    # Retries run alongside, so an old failure never holds up a new run.
+    retried_signals, outcomes = await asyncio.gather(
+        _retry_failed_evaluations(),
+        asyncio.gather(
+            *[
+                process_run(r["run_id"], r["agent_id"], r["agent_version"], r["org_id"])
+                for r in runs
+            ],
+            return_exceptions=True,
+        ),
     )
     results = []
     for r, outcome in zip(runs, outcomes):

@@ -12,6 +12,7 @@ import io
 import json
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from dunetrace import Dunetrace, DunetraceASGIMiddleware, DunetraceWSGIMiddleware
 from dunetrace.context import _current_run
@@ -125,6 +126,28 @@ class TestExplicitMiddleware(_Base):
             b"".join(m.get("body", b"") for m in seen), b'{"message": "refund order 42"}'
         )
         self.assertEqual(seen[-1]["type"], "http.disconnect")
+
+    def test_a_large_body_reaches_the_app_without_being_held(self):
+        chunks = [b"x" * 600_000] * 4
+        received = []
+        with patch(
+            "dunetrace.middleware._extract", side_effect=lambda f, r, b, d: received.append(b) or d
+        ):
+            seen = self._asgi(chunks)
+        self.assertEqual(received, [b""])
+        self.assertEqual(sum(len(m.get("body", b"")) for m in seen), 2_400_000)
+
+    def test_a_large_wsgi_body_is_left_unread(self):
+        stream = io.BytesIO(b"x" * 2_000_000)
+        left = []
+        mw = DunetraceWSGIMiddleware(
+            lambda e, s: left.append(e["wsgi.input"].tell()) or [],
+            dt=self.dt,
+            agent_id="api",
+            user_input=_message,
+        )
+        mw({"CONTENT_LENGTH": "2000000", "wsgi.input": stream}, None)
+        self.assertEqual(left, [0])
 
     def test_an_extractor_that_raises_does_not_break_the_request(self):
         seen = self._asgi([b"not json"])

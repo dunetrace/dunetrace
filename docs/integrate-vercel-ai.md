@@ -81,9 +81,6 @@ for await (const chunk of result.textStream) {
 }
 ```
 
-Runtime policies and approvals are Python-only today, so nothing is blocked or
-gated here. See [Where policies are enforced](policies.md#where-policies-are-enforced).
-
 ## Policies and approvals
 
 The wrappers check [policies](integrate-typescript-agent.md#policies-and-approvals)

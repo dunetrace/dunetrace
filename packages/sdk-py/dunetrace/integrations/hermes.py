@@ -274,6 +274,8 @@ class DunetraceHermesPlugin:
                 ctx.policy_run._enforce_tool_approval_sync(tool_name, args or {})
             except ApprovalDenied as exc:
                 return self._refuse(ctx, tool_call_id, exc)
+            if ctx.stopped_by is not None:  # another tool's stop, while this one waited
+                return self._refuse(ctx, tool_call_id, ctx.stopped_by)
         return None
 
     def _post_tool_call(

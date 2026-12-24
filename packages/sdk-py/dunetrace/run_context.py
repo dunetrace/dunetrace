@@ -347,7 +347,7 @@ class RunContext:
         # returns True when the tool call being made right now is one it has
         # already reported. The call still counts here and still meets every
         # policy; only the duplicate event is not sent.
-        self._already_reported: Optional[Callable[[], bool]] = None
+        self._already_reported: Optional[Callable[[str], bool]] = None
         # Same idea for an integration that ships whole event types itself
         # (Hermes): those are recorded and policy-checked here, never sent.
         self._reported_types: frozenset = frozenset()
@@ -627,7 +627,7 @@ class RunContext:
             "tool_name": tool_name,
             **_args_fields(args_repr, args_truncated, args_len),
         }
-        reported = self._already_reported is not None and self._already_reported()
+        reported = self._already_reported is not None and self._already_reported(tool_name)
         if reported:
             self._reported_calls.add(id(self.state.tool_calls[-1]))
         self._emit(EventType.TOOL_CALLED, payload, send=not reported)

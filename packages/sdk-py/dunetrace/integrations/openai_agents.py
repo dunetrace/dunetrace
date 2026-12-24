@@ -290,13 +290,14 @@ class DunetraceTracingProcessor(TracingProcessor):  # type: ignore[misc]
         self._cleanup(trace_id)
         self._client.flush()
 
-    def _claim_current_tool_span(self) -> bool:
+    def _claim_current_tool_span(self, tool_name: str) -> bool:
         """True when the ``@dt.tool`` call being made is the function tool the SDK
         is running, which this processor reported when its span started.
 
         First claim per span wins: ``@function_tool`` over ``@dt.tool`` is one call
         seen twice, but another ``@dt.tool`` called from inside that tool is a
-        call of its own and must still be sent."""
+        call of its own and must still be sent. So is one whose name differs from
+        the span's: a plain function tool may call a ``@dt.tool`` helper."""
         try:
             from agents.tracing import get_current_span
 
@@ -307,6 +308,7 @@ class DunetraceTracingProcessor(TracingProcessor):  # type: ignore[misc]
                 if (
                     ctx is None
                     or ctx.span_kinds.get(span_id) != "tool"
+                    or getattr(getattr(span, "span_data", None), "name", None) != tool_name
                     or span_id in ctx.claimed_spans
                 ):
                     return False

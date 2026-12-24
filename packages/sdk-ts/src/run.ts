@@ -712,7 +712,10 @@ export class DunetraceRun {
 
   /** Wait for a human if a policy gates this call. @internal */
   async _awaitApproval(toolName: string, args: Record<string, unknown>): Promise<void> {
-    await this._approvalFor(toolName, args)?.();
+    const approval = this._approvalFor(toolName, args);
+    if (!approval) return;
+    await approval();
+    this._throwIfStopped(); // a stop may have fired while the human decided
   }
 
   /**

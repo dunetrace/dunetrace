@@ -94,6 +94,7 @@ function gateTools(run: DunetraceRun, tools: ToolSet): ToolSet {
       // Untouched unless a policy applies: a tool may return a stream.
       if (!approval) return execute.call(tool, input, options);
       return approval().then(async () => {
+        run._throwIfStopped(false); // may have fired while the human decided
         const result = execute.call(tool, input, options);
         if (typeof (result as AsyncIterable<unknown> | null)?.[Symbol.asyncIterator] !== "function") return result;
         let last: unknown;

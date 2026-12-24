@@ -73,15 +73,28 @@ def _extract(fn: UserInput, request: Any, body: bytes, fallback: str) -> str:
         return fallback
 
 
+# Larger bodies (file uploads) are passed through unread, so that reading the
+# user's message never holds more of a request in memory than this.
+_MAX_BODY_BYTES = 1024 * 1024
+
+
 async def _read_body(receive: Callable) -> Tuple[bytes, Callable]:
-    """The request body, and a ``receive`` that plays it back to the app."""
+    """The request body, and a ``receive`` that plays it back to the app. Empty
+    for a body over ``_MAX_BODY_BYTES``: the app gets what was read, then the rest
+    straight from the server."""
     messages = []
+    size = 0
     while True:
         message = await receive()
         messages.append(message)
+        size += len(message.get("body") or b"")
+        if size > _MAX_BODY_BYTES:
+            break
         if message.get("type") != "http.request" or not message.get("more_body", False):
             break
-    body = b"".join(m.get("body", b"") for m in messages if m.get("type") == "http.request")
+    body = b""
+    if size <= _MAX_BODY_BYTES:
+        body = b"".join(m.get("body", b"") for m in messages if m.get("type") == "http.request")
     replay = iter(messages)
 
     async def receive_again():
@@ -94,10 +107,11 @@ async def _read_body(receive: Callable) -> Tuple[bytes, Callable]:
 
 def _read_wsgi_body(environ: dict) -> bytes:
     """The request body, leaving ``wsgi.input`` readable from the start again.
-    Without a length the stream may never end, so it is left alone."""
+    Without a length the stream may never end, and over ``_MAX_BODY_BYTES`` it is
+    too big to hold, so either is left alone."""
     stream = environ.get("wsgi.input")
     length = int(environ.get("CONTENT_LENGTH") or 0)
-    if stream is None or length <= 0:
+    if stream is None or not 0 < length <= _MAX_BODY_BYTES:
         return b""
     body = stream.read(length)
     environ["wsgi.input"] = io.BytesIO(body)

@@ -291,8 +291,8 @@ app.add_middleware(
 ```
 
 The function gets the ASGI scope (or WSGI environ) and the raw body. If it
-raises or returns nothing, the run falls back to the request line. Setting it
-reads the whole request body into memory first.
+raises or returns nothing, the run falls back to the request line. So does a body
+over 1 MB, such as a file upload, which is passed straight to your app.
 
 ### Manual `dt.run()` context manager
 

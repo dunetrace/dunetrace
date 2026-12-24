@@ -80,7 +80,8 @@ jobs:
       - run: python -m unittest scripts.test_gen_detector_manifest
 
   sdk-py:
-    name: SDK (Python), ${{ matrix.python }}
+    # On 3.12 the bare name: the ruleset on main requires it.
+    name: SDK (Python)${{ matrix.python != '3.12' && format(', {0}', matrix.python) || '' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -139,7 +140,7 @@ jobs:
   # at all — which is where dunetrace_schemas/metrics.py and the whole
   # migrations.py runner live, i.e. the shared code every service boots on.
   schemas:
-    name: Shared schemas, ${{ matrix.python }}
+    name: Shared schemas${{ matrix.python != '3.12' && format(', {0}', matrix.python) || '' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -275,7 +276,8 @@ jobs:
         run: make test-${{ matrix.service }}
 
   mcp-server:
-    name: MCP Server, ${{ matrix.python }}
+    # On 3.12 the bare name: the ruleset on main requires it.
+    name: MCP Server${{ matrix.python != '3.12' && format(', {0}', matrix.python) || '' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false

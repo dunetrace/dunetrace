@@ -282,7 +282,7 @@ await dt.run("my-agent", {}, async () => {
 
 Notes:
 
-- **Pass `stream_options: { include_usage: true }`** for OpenAI, or the API never sends token counts and `completion_tokens` will be absent. Anthropic reports usage in its stream events natively.
+- **Pass `stream_options: { include_usage: true }`** for OpenAI, or the API never sends token counts and `completion_tokens` will be absent and a `cost_usd` policy misses the input tokens. Anthropic reports usage in its stream events natively.
 - **Breaking out early still reports** what arrived — `break` reaches the iterator as `return()`.
 - **A stream you never consume emits no `llm.responded`.** There's nothing to report; `llm.called` still stands, because the call did happen.
 - The proxy only intercepts iteration. Other members — OpenAI's `.tee()`, `.controller`, `.toReadableStream()` — pass straight through.

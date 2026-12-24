@@ -133,6 +133,20 @@ describe("stop", () => {
     expect(create).toHaveBeenCalledTimes(1);
   });
 
+  it("counts a streamed call's input tokens towards the budget", async () => {
+    const dt = client();
+    dt.addPolicy(COST);
+    const create = vi.fn(async () => (async function* () {
+      yield { choices: [{ delta: { content: "hi" }, finish_reason: "stop" }] };
+      yield { choices: [], usage: { prompt_tokens: 1_000_000, completion_tokens: 1 } };
+    })());
+    const sdk = wrapOpenAIClient({ chat: { completions: { create } } });
+    const err = await caught(dt.run("a", {}, async () => {
+      for await (const _ of await (sdk.chat.completions.create as any)({ model: "gpt-4o", stream: true })) { /* drain */ }
+    }));
+    expect(err).toBeInstanceOf(PolicyViolation);
+  });
+
   it("fired by the last LLM response, still fails the run", async () => {
     const dt = client();
     dt.addPolicy(COST);

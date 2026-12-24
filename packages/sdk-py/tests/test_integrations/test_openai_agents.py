@@ -824,6 +824,13 @@ class TestGatedToolIsReportedOnce(unittest.TestCase):
         self.assertEqual(self._names(events, EventType.TOOL_CALLED), ["wire_money", "lookup"])
         self.assertEqual(self._names(events, EventType.TOOL_RESPONDED), ["lookup", "wire_money"])
 
+    def test_a_helper_inside_a_plain_function_tool_is_reported(self):
+        events = self._call(lambda dt: dt.tool("lookup")(lambda: "42")())
+        self.assertCountEqual(self._names(events, EventType.TOOL_CALLED), ["wire_money", "lookup"])
+        self.assertCountEqual(
+            self._names(events, EventType.TOOL_RESPONDED), ["wire_money", "lookup"]
+        )
+
     def test_policies_still_see_the_call(self):
         from dunetrace.policies import PolicyViolation
 

@@ -533,6 +533,7 @@ function instrumentCreate(
       return observeStream(resp, collectorFor(), (result) => {
         safeEmitDeferred(run, () => {
           run.llmResponded({
+            promptTokens: result.promptTokens, // known only now, and it counts towards cost_usd
             completionTokens: result.completionTokens,
             latencyMs: Date.now() - startedAt,
             finishReason: result.finishReason ?? "stop",
