@@ -167,9 +167,59 @@ events nowhere without an error.
 
 Always call `await dt.shutdown()` before your process exits — this flushes any buffered events.
 
-**Policies and approvals are Python-only today.** The TypeScript SDK records
-runs and the server detects failures on them, but nothing is blocked or gated in
-process. See [Where policies are enforced](policies.md#where-policies-are-enforced).
+## Policies and approvals
+
+Needs an SDK newer than 0.7.3. Policies made in the dashboard are fetched when a
+run starts. Add your own with `addPolicy()`:
+
+```typescript
+import { ApprovalDenied, Dunetrace, PolicyViolation } from "dunetrace";
+
+const dt = new Dunetrace({
+  endpoint: "http://localhost:8001",            // or DUNETRACE_ENDPOINT
+  apiUrl: "http://localhost:8002",              // approvals; or DUNETRACE_API_URL
+  policySecret: process.env.DUNETRACE_POLICY_SECRET,
+});
+
+dt.addPolicy({
+  name: "cap tool calls",
+  condition: { trigger: "tool_call_count", operator: "gt", value: 20 },
+  action: { type: "stop" },
+});
+dt.addPolicy({
+  name: "approve large wires",
+  condition: {
+    trigger: "before_tool_call", operator: "eq", value: "wire_money",
+    match: { "args.amount": { gt: 1000 } },
+  },
+  action: { type: "require_approval", params: { timeout_s: 300 } },
+});
+
+const wireMoney = dt.tool(async ({ to, amount }) => transfer(to, amount), "wire_money");
+
+try {
+  await dt.run("billing", {}, () => wireMoney({ to: "acct_123", amount: 5000 }));
+} catch (err) {
+  if (err instanceof ApprovalDenied) console.log(err.status, err.note);
+  else if (err instanceof PolicyViolation) console.log(err.policyName);
+  else throw err;
+}
+```
+
+- **Set the policy secret.** Without `DUNETRACE_POLICY_SECRET`, a dashboard
+  policy that would change what the agent does is only recorded. `addPolicy()`
+  never needs it. See [Trust boundary](policies.md#trust-boundary).
+- **Tools that need approval must be `async`.** A synchronous tool is refused.
+  If you record calls by hand, use `await run.toolCalledAsync(name, args)`.
+- **A `stop` on an LLM response** is raised at the run's next LLM or tool call,
+  or when `dt.run()` ends.
+- **Advisory actions set a field you read:** `run.modelOverride`,
+  `run.popPromptAddition()`, `run.stopTts`, `run.escalateToHuman`,
+  `run.recoveryPrompt` and `run.responsePace`.
+- **`signal` policies need the Python SDK.** Use a metric trigger here.
+
+Triggers, `match` conditions and dry run are the same as in Python: see
+[Policies](policies.md).
 
 ## Auto instrumentation
 
@@ -232,7 +282,7 @@ await dt.run("my-agent", {}, async () => {
 
 Notes:
 
-- **Pass `stream_options: { include_usage: true }`** for OpenAI, or the API never sends token counts and `completion_tokens` will be absent. Anthropic reports usage in its stream events natively.
+- **Pass `stream_options: { include_usage: true }`** for OpenAI, or the API never sends token counts and `completion_tokens` will be absent and a `cost_usd` policy misses the input tokens. Anthropic reports usage in its stream events natively.
 - **Breaking out early still reports** what arrived — `break` reaches the iterator as `return()`.
 - **A stream you never consume emits no `llm.responded`.** There's nothing to report; `llm.called` still stands, because the call did happen.
 - The proxy only intercepts iteration. Other members — OpenAI's `.tee()`, `.controller`, `.toReadableStream()` — pass straight through.

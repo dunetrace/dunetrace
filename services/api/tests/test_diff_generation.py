@@ -22,7 +22,9 @@ class TestGenerateRealFileContent(unittest.IsolatedAsyncioTestCase):
         # local name left provider selection reading a developer's real key —
         # and this test then made a live API call.
         with no_llm():
-            result = await generate_real_file_content("root cause", "fix it", "a.py", "old content")
+            result = await generate_real_file_content(
+                "root cause", "fix it", "a.py", "old content", org_id="org-a"
+            )
         self.assertIsNone(result)
 
     async def test_returns_new_content_from_anthropic(self):
@@ -36,7 +38,7 @@ class TestGenerateRealFileContent(unittest.IsolatedAsyncioTestCase):
             patch("anthropic.AsyncAnthropic", return_value=mock_client),
         ):
             result = await generate_real_file_content(
-                "loop bug", "add a limit", "a.py", "def broken():\n    pass\n"
+                "loop bug", "add a limit", "a.py", "def broken():\n    pass\n", org_id="org-a"
             )
 
         self.assertEqual(result, "def fixed():\n    pass")
@@ -46,7 +48,7 @@ class TestGenerateRealFileContent(unittest.IsolatedAsyncioTestCase):
             configured_llm("anthropic"),
             patch("anthropic.AsyncAnthropic", side_effect=RuntimeError("API down")),
         ):
-            result = await generate_real_file_content("rc", "fix", "a.py", "old")
+            result = await generate_real_file_content("rc", "fix", "a.py", "old", org_id="org-a")
 
         self.assertIsNone(result)
 
@@ -66,7 +68,9 @@ class TestGenerateRealFileContent(unittest.IsolatedAsyncioTestCase):
         ):
             mock_settings.ANTHROPIC_API_KEY = "sk-ant-x"
             mock_settings.OPENAI_API_KEY = ""
-            result = await generate_real_file_content("rc", "fix", "a.py", unchanged)
+            result = await generate_real_file_content(
+                "rc", "fix", "a.py", unchanged, org_id="org-a"
+            )
 
         self.assertIsNone(result)
 
@@ -82,7 +86,7 @@ class TestGenerateRealFileContent(unittest.IsolatedAsyncioTestCase):
         ):
             mock_settings.ANTHROPIC_API_KEY = "sk-ant-x"
             mock_settings.OPENAI_API_KEY = ""
-            result = await generate_real_file_content("rc", "fix", "a.py", "old")
+            result = await generate_real_file_content("rc", "fix", "a.py", "old", org_id="org-a")
 
         self.assertIsNone(result)
 
@@ -96,7 +100,9 @@ class TestGenerateRealFileContent(unittest.IsolatedAsyncioTestCase):
             configured_llm("anthropic"),
             patch("anthropic.AsyncAnthropic", return_value=mock_client),
         ):
-            result = await generate_real_file_content("rc", "fix", "a.py", "def broken(): pass")
+            result = await generate_real_file_content(
+                "rc", "fix", "a.py", "def broken(): pass", org_id="org-a"
+            )
 
         self.assertEqual(result, "def fixed():\n    pass")
 
@@ -104,13 +110,17 @@ class TestGenerateRealFileContent(unittest.IsolatedAsyncioTestCase):
         """Provider selection now lives in llm_provider; this only needs to
         prove generate_real_file_content consumes whatever text comes back."""
         with configured_llm("anthropic", completion="def fixed():\n    pass\n"):
-            result = await generate_real_file_content("rc", "fix", "a.py", "def broken(): pass")
+            result = await generate_real_file_content(
+                "rc", "fix", "a.py", "def broken(): pass", org_id="org-a"
+            )
 
         self.assertEqual(result, "def fixed():\n    pass")
 
     async def test_returns_none_when_no_provider_configured(self):
         with no_llm():
-            result = await generate_real_file_content("rc", "fix", "a.py", "def broken(): pass")
+            result = await generate_real_file_content(
+                "rc", "fix", "a.py", "def broken(): pass", org_id="org-a"
+            )
         self.assertIsNone(result)
 
 

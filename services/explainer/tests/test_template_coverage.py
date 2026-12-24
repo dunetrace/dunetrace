@@ -126,6 +126,14 @@ REAL_EVIDENCE = {
         "tool_step": 7,
         "args_snippet": '{"title": }',
     },
+    FailureType.UNDECLARED_TOOL_CALL: {
+        "undeclared_tools": ["serch_docs"],
+        "call_count": 2,
+        "declared_tools": ["search_docs", "refund"],
+        "closest_declared": "search_docs",
+        "first_step": 3,
+        "last_step": 5,
+    },
     FailureType.RETRIEVED_CONTENT_INJECTION: {
         "source_type": "retrieved_document",
         "source_name": "policy.pdf",

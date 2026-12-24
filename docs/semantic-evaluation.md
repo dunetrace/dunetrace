@@ -19,7 +19,7 @@ for the full explanation.
 
 If you're looking for the structural detectors instead (Tool Loop, Retry
 Storm, Cost Spike, and the rest — the ones that can and do fire policies),
-see [docs/detectors.md](detectors.md). There are 37 of them; the 33 that can
+see [docs/detectors.md](detectors.md). There are 38 of them; the 34 that can
 be evaluated in-path are the ones `trigger="signal"` policies can match.
 
 ---
@@ -44,9 +44,13 @@ be evaluated in-path are the ones `trigger="signal"` policies can match.
 3. The decision is recorded, then, if sampled in, the configured evaluators
    run against the run's own events (never a second copy of your data — same
    events structural detectors already read). Recording first makes
-   evaluation at most once per run: a crash or write failure part way through
-   loses that run's remaining findings instead of charging quota and every
-   evaluator again on the next poll. A failure writing one finding costs that
+   an evaluator that answers paid for at most once per run: a crash or write
+   failure part way through loses that run's remaining findings instead of
+   charging quota and every evaluator again on the next poll. An evaluator
+   whose LLM call *fails* judged nothing, so it is retried on its own after
+   5 minutes, 30 minutes and 3 hours, without charging quota again. One that
+   fails all four times stays in `semantic_evaluation_failures` with its last
+   error: that run has no verdict, which is not the same as a clean one. A failure writing one finding costs that
    finding only, and one run's failure no longer abandons the rest of the
    batch. The answer an evaluator judges is the agent's last LLM response,
    never a tool's output.
@@ -271,7 +275,7 @@ something no single-run evaluator can see. See
 
 - Not a replacement for structural detection — semantic evaluation
   *augments* it (100% of structurally-flagged runs also get semantic
-  context) and catches a different class of failure, but the 37 structural
+  context) and catches a different class of failure, but the 38 structural
   detectors remain the always-on, zero-cost, zero-LLM first line.
 - Not a runtime guardrail — see the policies cross-link above.
 - Not required — `SEMANTIC_WORKER_ENABLED` defaults to off; everything else

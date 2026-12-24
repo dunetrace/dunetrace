@@ -77,8 +77,10 @@ def refund_customer(customer_id: str, amount: float) -> str:
 ```
 
 A denied call never runs, and the Agents SDK reports the refusal to the model as
-a tool error. The call is recorded twice (once by each layer), so wrap only the
-tools you need to gate. See
+a tool error. The call is recorded once, though both layers see it, as long as both use the same
+tool name. (Up to
+`dunetrace` 0.6.2 it was recorded twice, and policies created in the dashboard
+did not reach these agents.) See
 [Where policies are enforced](policies.md#where-policies-are-enforced).
 
 ## Verification

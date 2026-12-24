@@ -39,7 +39,7 @@ DASHBOARD_BIND= POSTGRES_PASSWORD=<strong secret> ADMIN_API_KEY=<strong secret> 
 
 Both secrets can live in `.env` instead of the shell — compose reads it for interpolation. Never commit that file. What the override changes:
 
-- **`ENV=prod` and `AUTH_MODE=prod` on every app service**, as literals rather than `${...:-dev}` defaults, so a quickstart `AUTH_MODE=dev` left behind in `.env` cannot reopen the stack. Every ingest and customer-API endpoint then requires an API key, and the customer API's CORS allow-list narrows from `*` to `https://app.dunetrace.io` (see the reverse-proxy note below for what that means for a self-hosted dashboard).
+- **`ENV=prod` and `AUTH_MODE=prod` on every app service**, as literals rather than `${...:-dev}` defaults, so a quickstart `AUTH_MODE=dev` left behind in `.env` cannot reopen the stack. Every ingest and customer-API endpoint then requires an API key, and the customer API's CORS allow-list narrows from `*` to the origins in `CORS_ORIGINS`, which is empty by default (see the reverse-proxy note below).
 - **`POSTGRES_PASSWORD` is required** and threaded into every service's `DATABASE_URL`. `docker compose config` fails with `set POSTGRES_PASSWORD` while it is unset, instead of starting Postgres on the default password.
 - **Only the dashboard is published**, on `0.0.0.0:3000` (an `!override` on the `ports` key, so it replaces the loopback binding rather than adding a second one). Postgres, ingest (`8001`) and the customer API (`8002`) keep the base file's `127.0.0.1` binding.
 - **`ADMIN_API_KEY`** is passed to ingest — it gates the bootstrap endpoint below. **`INTERNAL_TOKEN`** is passed to ingest and the API, and is only for a gateway in front of the services that vouches for callers with an `x-internal-token` header (identity in `x-org-id`, scopes in `x-scopes`, defaulting to ingest-only). Leave it unset if you run no such gateway.
@@ -84,7 +84,7 @@ The two APIs stay on loopback in production; reaching them from anywhere but the
 - Proxy the rest of ingest's surface alongside `/v1/ingest`: the SDK also calls `/v1/policies` and `/v1/deploy` on the same base URL, OTel exporters call `/v1/otlp/traces`, and `/health` (liveness) and `/ready` (readiness) are useful for probes — but do **not** proxy `/metrics`, which is unauthenticated and for the internal scraper only.
 - TLS is on you. Every key travels as a bearer token.
 
-Serve the dashboard and the customer API from the **same origin**, path-based as that config does. In prod mode the customer API only allows CORS from `https://app.dunetrace.io`, so a dashboard on one hostname calling an API on another fails in the browser; a same-origin path needs no CORS at all.
+Serve the dashboard and the customer API from the **same origin**, path-based as that config does. A same-origin path needs no CORS at all. If the dashboard has to live on another hostname, list it in the API's `CORS_ORIGINS` (comma-separated, e.g. `https://dash.example.com`); in prod mode every other origin is refused by the browser.
 
 The dashboard is static, so it is pointed at the proxied API by editing the two constants at the top of the `<script>` in `dashboard/mission-control.html`:
 
@@ -281,7 +281,7 @@ Names are validated to start with `dunetrace_`, counters end in `_total`, latenc
 |---|---|---|
 | `dunetrace_semantic_backlog` | | Unevaluated runs found by the most recent poll (capped at `BATCH_SIZE`) |
 | `dunetrace_semantic_processed_total` | `result` = `sampled` \| `skipped` | Runs a sampling decision was recorded for |
-| `dunetrace_semantic_failures_total` | `where` = `poll` \| `run` \| `evaluator` \| `write` \| `second_opinion` \| `conversation_evaluator` \| `conversation` | Errors the worker contained, by where. `run` is one run's processing failing outside an evaluator; `write` is recording an evaluator's result after the LLM call succeeded |
+| `dunetrace_semantic_failures_total` | `where` = `poll` \| `run` \| `evaluator` \| `evaluator_exhausted` \| `retry` \| `write` \| `second_opinion` \| `conversation_evaluator` \| `conversation` | Errors the worker contained, by where. `run` is one run's processing failing outside an evaluator; `write` is recording an evaluator's result after the LLM call succeeded; `evaluator_exhausted` is an evaluator giving up on a run after its last retry; `retry` is the retry pass itself failing |
 | `dunetrace_semantic_external_calls_total` | `provider`, `status` = `ok` \| `error` | Evaluator invocations (one LLM-backed DeepEval call each), by the provider that evaluator was built with — a second opinion carries its own, usually different, provider |
 | `dunetrace_semantic_external_call_seconds` | `provider` | Latency of one evaluator invocation |
 | `dunetrace_semantic_poll_seconds` | | One poll cycle |
@@ -580,6 +580,7 @@ But a signal's `evidence` dict embeds excerpts of the same raw agent content the
 | `output_snippet` | `PREMATURE_TERMINATION` | LLM output excerpt |
 | `args_snippet` | `TOOL_ARGUMENT_FABRICATION`, `UNGROUNDED_DESTINATION`, `MALFORMED_TOOL_CALL` | Tool argument excerpt |
 | `write_keys`, `read_keys` | `MEMORY_GROWTH_PATTERN` | Memory keys the agent wrote / read (caller-chosen, often user or tenant ids) |
+| `undeclared_tools` | `UNDECLARED_TOOL_CALL` | Tool names the model invented |
 | `content_snippet` | `RETRIEVED_CONTENT_INJECTION` | Retrieved text excerpt |
 | `value_snippet` | `MEMORY_POISONING` | Memory value excerpt |
 | `fabricated_entity` | `TOOL_ARGUMENT_FABRICATION` | The fabricated value itself |
@@ -685,6 +686,12 @@ X-RateLimit-Agent-Remaining: 0
 ```
 
 `X-RateLimit-Agent-Remaining` is only present when an `agent_id` was resolvable for the request (see above) — its absence means only the key-level limit was checked, not that the agent has unlimited quota.
+
+### LLM calls made by the customer API
+
+Root-cause analysis, issue detail, custom-detector preview and fix-diff generation each make a paid LLM call, and they accept an ordinary ingest key. `API_LLM_RATE_LIMIT_RPM` (default 20) and `API_LLM_DAILY_LIMIT` (default 500, over a rolling 24 hours) cap those calls per org. Past either, explain and preview answer 429 with `Retry-After`, an issue loads without its analysis, and a fix PR falls back to its summary form. `0` turns a limit off.
+
+The counts live in the API process: they reset on restart, and N replicas allow up to N times the limit. They stop a runaway client; they are not billing.
 
 ### Request body size limit
 

@@ -6,7 +6,11 @@ on:
       - "v*"   # trigger on v0.1.0, v0.2.0, etc.
 
 jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
   build-and-publish:
+    needs: test
     name: Build and publish
     runs-on: ubuntu-latest
     environment: pypi
@@ -19,6 +23,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      # skip-existing below turns a forgotten version bump into a green release
+      # that publishes nothing.
+      - name: Check the tag matches the package version
+        run: |
+          version=$(python -c "import tomllib; print(tomllib.load(open('packages/sdk-py/pyproject.toml', 'rb'))['project']['version'])")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME, but packages/sdk-py is at $version"
+            exit 1
+          fi
 
       - name: Build package
         working-directory: packages/sdk-py

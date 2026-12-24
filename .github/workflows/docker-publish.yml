@@ -9,7 +9,11 @@ env:
   REGISTRY: ghcr.io
 
 jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
   build-push:
+    needs: test
     name: ${{ matrix.service }}
     runs-on: ubuntu-latest
     permissions:

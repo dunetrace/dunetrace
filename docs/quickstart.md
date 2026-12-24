@@ -216,7 +216,7 @@ Both SDKs read `DUNETRACE_ENDPOINT` (the ingest URL, port 8001) and
 
 ## Next
 
-- [All 37 detectors](detectors.md)
+- [All 38 detectors](detectors.md)
 - [Runtime policies](policies.md), for stopping a failure rather than reporting it
 - [Alerts](alerts.md), Slack and webhooks
 - [MCP server](mcp-server.md), query your agents from your editor

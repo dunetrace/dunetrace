@@ -23,6 +23,7 @@ Tuned values belong in the detector service config, not here.
 from __future__ import annotations
 
 import ast
+import difflib
 import functools
 import json
 import logging
@@ -2644,6 +2645,107 @@ class MalformedToolCallDetector(BaseDetector):
                 },
             )
         return None
+
+
+# ── UNDECLARED_TOOL_CALL ──────────────────────────────────────────────────────
+
+# Stands in for the called tool's name, so one set of patterns can require the
+# reply to be about that name: "Tool foo not found", never "Tool foo: file not
+# found". NUL cannot occur in a name, and Postgres refuses it in stored text.
+_TOOL_NAME_MARK = "\x00"
+_UNKNOWN_TOOL_REPLY = re.compile(
+    r"""
+    (?: unknown | unrecogni[sz]ed | invalid | undefined | no\s+such | non-?existent )
+        \s+(?:tool|function|action)s?(?:\s+(?:name|call))?  [\s:"'`\[<]*  \x00
+    | (?: tool|function|action )s?\s+(?:not\s+found|(?:does\s+not|doesn't)\s+exist)
+        [\s:"'`\[<]*  \x00
+    | no\s+(?:tool|function|action)\s+(?:is\s+)?(?:named|called|with\s+(?:the\s+)?name)
+        [\s:"'`\[<]*  \x00
+    | (?: tool|function|action )(?:\s+name)?  [\s:"'`\[<]*  \x00  ["'`\]>]*\s*
+        (?: (?:is\s+|was\s+)?not\s+(?:an?\s+)?(?:\w+\s+)?
+              (?:found|valid|registered|defined|recogni[sz]ed|known|declared)
+          | (?:isn't|wasn't)\s+(?:\w+\s+)?
+              (?:found|valid|registered|defined|recogni[sz]ed|known|declared)
+          | (?:does\s+not|doesn't|don't)\s+exist )
+    | \x00  ["'`\]>]*\s* (?:is\s+not|isn't)\s+an?\s+
+        (?:\w+\s+)?(?:tool|function|action)\b
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+
+
+def _normalise_tool_name(name: Any) -> str:
+    """Frameworks rewrite names on the way to the model ("Web Search" becomes
+    web_search), so a declared tool must match in either spelling."""
+    return re.sub(r"[\s_\-.]+", "_", str(name)).strip("_").casefold()
+
+
+class UndeclaredToolCallDetector(BaseDetector):
+    """The model called a tool that does not exist.
+
+    Fires when the reply to a call says there is no such tool and the name is
+    not one the run declared (``tools=`` on ``dt.run()``). Both halves matter. A
+    name merely missing from the declaration is usually a real tool nobody
+    listed, and a declared name the framework cannot find is a registration bug,
+    not an invention.
+
+    A framework that rejects the call before any tool hook runs records no
+    tool.called for it, so there is nothing here to see.
+
+    Tunable: MIN_CALLS.
+    """
+
+    name = "UNDECLARED_TOOL_CALL"
+    SEVERITY = Severity.MEDIUM
+    MIN_CALLS = 1
+    # Not a tunable: the message that names the problem comes first.
+    _REPLY_CHARS = 500
+    _MAX_NAMES = 10
+    _MAX_NAME_CHARS = 120
+
+    def _says_unknown(self, tc: ToolCall) -> bool:
+        # A loop that hands the failure back to the model as text often records
+        # the call as a success, so the output counts as well as the error.
+        reply = (tc.error or tc.output or "")[: self._REPLY_CHARS]
+        if not tc.tool_name or tc.tool_name not in reply:
+            return False
+        marked = re.sub(
+            rf"(?<!\w){re.escape(tc.tool_name)}(?!\w)", _TOOL_NAME_MARK, reply.replace("\x00", "")
+        )
+        return _UNKNOWN_TOOL_REPLY.search(marked) is not None
+
+    def on_run_completion(self, state: RunState) -> Optional[FailureSignal]:
+        calls = [tc for tc in state.tool_calls if self._says_unknown(tc)]
+        if not calls:
+            return None
+        declared = [str(t) for t in state.available_tools or []]
+        known = {_normalise_tool_name(t) for t in declared}
+        calls = [tc for tc in calls if _normalise_tool_name(tc.tool_name) not in known]
+        if len(calls) < self.MIN_CALLS or not calls:
+            return None
+
+        names = list(dict.fromkeys(tc.tool_name[: self._MAX_NAME_CHARS] for tc in calls))
+        closest = difflib.get_close_matches(names[0], declared[:200], n=1, cutoff=0.6)
+        return FailureSignal(
+            failure_type=FailureType.UNDECLARED_TOOL_CALL,
+            severity=self.SEVERITY,
+            run_id=state.run_id,
+            agent_id=state.agent_id,
+            agent_version=state.agent_version,
+            step_index=calls[0].step_index,
+            # Without a declaration only the framework's word is left.
+            confidence=0.9 if declared else 0.8,
+            evidence={
+                "undeclared_tools": names[: self._MAX_NAMES],
+                "undeclared_tool_count": len(names),
+                "call_count": len(calls),
+                "declared_tools": declared[:20],
+                "declared_tool_count": len(declared),
+                "closest_declared": closest[0] if closest else None,
+                "first_step": calls[0].step_index,
+                "last_step": calls[-1].step_index,
+            },
+        )
 
 
 # ── RETRIEVED_CONTENT_INJECTION ───────────────────────────────────────────────
@@ -5450,6 +5552,7 @@ TIER1_DETECTORS: List[BaseDetector] = [
     UnreadToolErrorDetector(),
     ToolArgumentFabricationDetector(),
     MalformedToolCallDetector(),
+    UndeclaredToolCallDetector(),
     RetrievedContentInjectionDetector(),
     AgentHandoffFailureDetector(),
     RunawayIterationDetector(),
@@ -5487,7 +5590,7 @@ TIER1_DETECTORS: List[BaseDetector] = [
 PROMPT_INJECTION_DETECTOR = PromptInjectionDetector()
 
 # detectors.yml section key → detector class, one entry per built-in detector
-# (all 37). The single source of that mapping: the server-side worker's
+# (all 38). The single source of that mapping: the server-side worker's
 # ``detector_svc.detectors._DETECTOR_CLASSES`` is an alias of this dict, and
 # the SDK's ``dunetrace.detector_config.build_detectors`` reads the server's
 # ``GET /v1/detector-config`` response through it, so a threshold keyed by
@@ -5521,6 +5624,7 @@ DETECTOR_KEYS: Dict[str, type[BaseDetector]] = {
     "unread_tool_error": UnreadToolErrorDetector,
     "tool_argument_fabrication": ToolArgumentFabricationDetector,
     "malformed_tool_call": MalformedToolCallDetector,
+    "undeclared_tool_call": UndeclaredToolCallDetector,
     "retrieved_content_injection": RetrievedContentInjectionDetector,
     "agent_handoff_failure": AgentHandoffFailureDetector,
     "handoff_context_loss": HandoffContextLossDetector,

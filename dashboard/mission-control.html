@@ -6666,12 +6666,8 @@ function otelCopyId(id, btn) {
 }
 async function otelSetEnabled(enabled) {
   try {
-    await fetch(API + '/v1/orgs/otel-receiver/enabled', {
-      method: 'PUT',
-      headers: { 'Authorization': 'Bearer ' + KEY, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled }),
-    });
-  } catch (e) { /* ignore */ }
+    await apiPut('/v1/orgs/otel-receiver/enabled', { enabled });
+  } catch (e) { alert('Could not change OTel ingestion: ' + e.message); }
   loadOtelReceiver();
 }
 

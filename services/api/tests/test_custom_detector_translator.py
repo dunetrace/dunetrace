@@ -61,7 +61,7 @@ class TestTranslateDescription(unittest.IsolatedAsyncioTestCase):
     async def test_no_llm_key_raises_value_error(self):
         with no_llm():
             with self.assertRaises(ValueError):
-                await translate_description("fires when tool_call_count > 3")
+                await translate_description("fires when tool_call_count > 3", org_id="org-a")
 
     async def test_metric_config_returned_from_anthropic(self):
         body = {
@@ -73,7 +73,9 @@ class TestTranslateDescription(unittest.IsolatedAsyncioTestCase):
             "requires_content": False,
         }
         with self._llm_returning(body):
-            result = await translate_description("fires when more than 5 tool calls happen")
+            result = await translate_description(
+                "fires when more than 5 tool calls happen", org_id="org-a"
+            )
         self.assertEqual(result["detector_name"], "CUSTOM_TOO_MANY_CALLS")
         self.assertFalse(result["requires_content"])
 
@@ -94,13 +96,17 @@ class TestTranslateDescription(unittest.IsolatedAsyncioTestCase):
             "requires_content": False,
         }
         with self._llm_returning(body):
-            result = await translate_description("fires when a tool error mentions a timeout")
+            result = await translate_description(
+                "fires when a tool error mentions a timeout", org_id="org-a"
+            )
         self.assertEqual(result["conditions"][0]["field"], "tool_error")
 
     async def test_declined_response_passed_through_unchanged(self):
         body = {"requires_content": True, "reason": "needs semantic judgment of tone"}
         with self._llm_returning(body):
-            result = await translate_description("fires when the agent sounds frustrated")
+            result = await translate_description(
+                "fires when the agent sounds frustrated", org_id="org-a"
+            )
         self.assertTrue(result["requires_content"])
         self.assertIn("reason", result)
 

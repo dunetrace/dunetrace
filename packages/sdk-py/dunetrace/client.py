@@ -763,28 +763,6 @@ class Dunetrace:
         except Exception:
             logger.debug("Dunetrace: failed to record run start", exc_info=True)
 
-        # Fetch remote policies and detector config in one background thread so
-        # run start isn't delayed. Each has its own TTL/backoff; the thread is
-        # started when either is due and each fetch re-checks for itself.
-        try:
-            # No API key is required here, as for /v1/ingest: a dev-mode
-            # backend (the quickstart) serves keyless callers, and a backend
-            # that needs a key answers 401, which the fetch logs and backs off.
-            if self._ingest_url and (
-                self._policy_engine.needs_fetch(agent_id)
-                or self._detector_config_store.needs_fetch(agent_id)
-            ):
-                Thread(
-                    target=self._fetch_remote_config,
-                    args=(agent_id, version),
-                    name="dunetrace-remote-config",
-                    daemon=True,
-                ).start()
-        except Exception:
-            # Thread() can raise RuntimeError under thread exhaustion; policies
-            # are best-effort, the run proceeds with whatever is already loaded.
-            logger.debug("Dunetrace: remote config prefetch could not start", exc_info=True)
-
         _token = _current_run.set(ctx)
         try:
             try:
@@ -1128,6 +1106,32 @@ class Dunetrace:
             logger.debug("Dunetrace: policy fetch bookkeeping failed", exc_info=True)
         finally:
             engine.end_fetch(agent_id)
+
+    def _refresh_remote_config(self, agent_id: str, agent_version: str = "") -> None:
+        """Fetch this agent's policies and detector config if either is due.
+
+        Called by every RunContext, so an integration that builds its own run
+        gets the dashboard's policies too, not just ``dt.run()``. One background thread, so run start isn't delayed.
+        Each has its own TTL/backoff; the thread starts when either is due and
+        each fetch re-checks for itself. Never raises."""
+        try:
+            # No API key is required here, as for /v1/ingest: a dev-mode
+            # backend (the quickstart) serves keyless callers, and a backend
+            # that needs a key answers 401, which the fetch logs and backs off.
+            if self._ingest_url and (
+                self._policy_engine.needs_fetch(agent_id)
+                or self._detector_config_store.needs_fetch(agent_id)
+            ):
+                Thread(
+                    target=self._fetch_remote_config,
+                    args=(agent_id, agent_version),
+                    name="dunetrace-remote-config",
+                    daemon=True,
+                ).start()
+        except Exception:
+            # Thread() can raise RuntimeError under thread exhaustion; policies
+            # are best-effort, the run proceeds with whatever is already loaded.
+            logger.debug("Dunetrace: remote config prefetch could not start", exc_info=True)
 
     def _fetch_remote_config(self, agent_id: str, agent_version: str = "") -> None:
         """Background refresh of everything this agent pulls from the server:

@@ -186,6 +186,8 @@ class DunetraceCrewCallback:
         if not refused:
             try:
                 run.tool_called(ctx.tool_name, ctx.tool_input or {})
+                # Another tool's stop may have fired while this one waited for a human.
+                refused = run._stopped_by is not None
             except PolicyViolation as exc:
                 self._record_stop(run, exc)
                 refused = True

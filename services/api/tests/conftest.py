@@ -22,6 +22,7 @@ from __future__ import annotations
 import pytest
 
 from api_svc.config import settings
+from api_svc.llm_budget import budget
 
 _PROVIDER_SETTINGS = (
     "ANTHROPIC_API_KEY",
@@ -45,3 +46,11 @@ def _no_ambient_llm_credentials():
     finally:
         for name, value in saved.items():
             setattr(settings, name, value)
+
+
+@pytest.fixture(autouse=True)
+def _fresh_llm_budget():
+    """The budget is a process-wide singleton; one test's calls are not another's."""
+    budget.reset()
+    yield
+    budget.reset()

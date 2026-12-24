@@ -91,6 +91,26 @@ CREATE TABLE IF NOT EXISTS semantic_processed_runs (
 CREATE INDEX IF NOT EXISTS idx_semantic_processed_runs_agent
     ON semantic_processed_runs(agent_id, processed_at DESC);
 
+-- An evaluator call that failed on a sampled run (provider outage, rate limit,
+-- a reply the parser rejects). The run is already marked processed, so without
+-- this row nothing would come back to it and an outage read as clean runs.
+-- Deleted once the evaluator answers; a row whose attempts are used up stays,
+-- as the record that this run was never judged.
+CREATE TABLE IF NOT EXISTS semantic_evaluation_failures (
+    org_id          TEXT        NOT NULL,
+    run_id          TEXT        NOT NULL,
+    evaluator       TEXT        NOT NULL,
+    agent_id        TEXT        NOT NULL,
+    agent_version   TEXT        NOT NULL,
+    attempts        INTEGER     NOT NULL DEFAULT 1,
+    last_error      TEXT,
+    next_attempt_at TIMESTAMPTZ NOT NULL,
+    first_failed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (org_id, run_id, evaluator)
+);
+CREATE INDEX IF NOT EXISTS idx_semantic_evaluation_failures_due
+    ON semantic_evaluation_failures(next_attempt_at);
+
 -- Repair the PRIMARY KEY on a table created before the key became composite.
 -- CREATE TABLE IF NOT EXISTS is a no-op on an existing table, so such a
 -- deployment would keep the single-column key on run_id while
@@ -257,6 +277,85 @@ async def fetch_unevaluated_runs(limit: int, structural_wait_secs: float = 600.0
             float(structural_wait_secs),
         )
     return [dict(r) for r in rows]
+
+
+# Tries per (run, evaluator) including the first, and the wait after each failure:
+# 5 min, 30 min, 3 h. Long enough to outlast a rate limit or a provider outage,
+# few enough that a run the evaluator can never judge stops costing LLM calls.
+MAX_EVALUATION_ATTEMPTS = 4
+_RETRY_BASE_SECS = 300
+_RETRY_FACTOR = 6
+
+
+async def record_evaluation_failure(
+    org_id: str, run_id: str, agent_id: str, agent_version: str, evaluator: str, error: str
+) -> None:
+    """Queue a retry of one failed evaluator, or note why the latest one failed.
+
+    On conflict only the error changes: claim_due_evaluations has already counted
+    the attempt and pushed next_attempt_at out."""
+    async with _pool.acquire() as conn:
+        await conn.execute(
+            """
+            INSERT INTO semantic_evaluation_failures
+                (org_id, run_id, evaluator, agent_id, agent_version, last_error, next_attempt_at)
+            VALUES ($1, $2, $3, $4, $5, $6, NOW() + make_interval(secs => $7))
+            ON CONFLICT (org_id, run_id, evaluator)
+            DO UPDATE SET last_error = EXCLUDED.last_error
+            """,
+            org_id,
+            run_id,
+            evaluator,
+            agent_id,
+            agent_version,
+            error[:500],
+            float(_RETRY_BASE_SECS),
+        )
+
+
+async def claim_due_evaluations(limit: int) -> list[dict]:
+    """Take failed evaluations whose wait is over.
+
+    Claiming counts the attempt and schedules the next one up front, so a crash
+    mid-retry costs an attempt rather than looping, and SKIP LOCKED keeps two
+    replicas off the same row."""
+    async with _pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            UPDATE semantic_evaluation_failures f
+               SET attempts = f.attempts + 1,
+                   next_attempt_at =
+                       NOW() + make_interval(secs => $3 * power($4::float8, f.attempts))
+              FROM (
+                  SELECT org_id, run_id, evaluator
+                  FROM semantic_evaluation_failures
+                  WHERE attempts < $2 AND next_attempt_at <= NOW()
+                  ORDER BY next_attempt_at
+                  LIMIT $1
+                  FOR UPDATE SKIP LOCKED
+              ) due
+             WHERE f.org_id = due.org_id
+               AND f.run_id = due.run_id
+               AND f.evaluator = due.evaluator
+            RETURNING f.org_id, f.run_id, f.evaluator, f.agent_id, f.agent_version, f.attempts
+            """,
+            limit,
+            MAX_EVALUATION_ATTEMPTS,
+            float(_RETRY_BASE_SECS),
+            float(_RETRY_FACTOR),
+        )
+    return [dict(r) for r in rows]
+
+
+async def clear_evaluation_failure(org_id: str, run_id: str, evaluator: str) -> None:
+    async with _pool.acquire() as conn:
+        await conn.execute(
+            "DELETE FROM semantic_evaluation_failures "
+            "WHERE org_id = $1 AND run_id = $2 AND evaluator = $3",
+            org_id,
+            run_id,
+            evaluator,
+        )
 
 
 async def has_structural_signal(org_id: str, run_id: str) -> bool:

@@ -283,7 +283,7 @@ class TestLLMCallMetrics(unittest.IsolatedAsyncioTestCase):
             configured_llm("anthropic"),
             patch("anthropic.AsyncAnthropic", MagicMock(return_value=client)),
         ):
-            out = await llm_provider.complete("sys", "user", max_tokens=8)
+            out = await llm_provider.complete("sys", "user", max_tokens=8, org_id="org-a")
 
         self.assertEqual(out, "answer")
         self.assertEqual(self._calls("anthropic", "ok") - ok_before, 1)
@@ -302,7 +302,7 @@ class TestLLMCallMetrics(unittest.IsolatedAsyncioTestCase):
             patch("openai.AsyncOpenAI", MagicMock(return_value=client)),
         ):
             with self.assertRaises(TimeoutError):
-                await llm_provider.complete("sys", "user", max_tokens=8)
+                await llm_provider.complete("sys", "user", max_tokens=8, org_id="org-a")
 
         self.assertEqual(self._calls("openai", "error") - err_before, 1)
         self.assertEqual(self._calls("openai", "ok"), ok_before)
@@ -318,7 +318,7 @@ class TestLLMCallMetrics(unittest.IsolatedAsyncioTestCase):
         }
         with no_llm():
             with self.assertRaises(ValueError):
-                await llm_provider.complete("sys", "user", max_tokens=8)
+                await llm_provider.complete("sys", "user", max_tokens=8, org_id="org-a")
         for p, (ok, err) in totals_before.items():
             self.assertEqual((self._calls(p, "ok"), self._calls(p, "error")), (ok, err))
 

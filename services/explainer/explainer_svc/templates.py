@@ -2305,6 +2305,64 @@ def explain_malformed_tool_call(signal: FailureSignal) -> Explanation:
     )
 
 
+# UNDECLARED_TOOL_CALL
+
+
+def explain_undeclared_tool_call(signal: FailureSignal) -> Explanation:
+    ev = signal.evidence
+    names = [str(n) for n in ev.get("undeclared_tools") or []]
+    declared = [str(n) for n in ev.get("declared_tools") or []]
+    calls = ev.get("call_count") or len(names) or 1
+    closest = ev.get("closest_declared")
+    first = f"`{names[0]}`" if names else "a tool that does not exist"
+    names_str = ", ".join(f"`{n}`" for n in names) or "an unknown tool"
+    declared_str = ", ".join(f"`{n}`" for n in declared)
+
+    return Explanation(
+        **_base(signal),
+        title=f"Agent called a tool that does not exist: {first}",
+        what=(
+            f"The model called {names_str} and was told there is no such tool "
+            f"({calls} call{'s' if calls != 1 else ''}, first at step "
+            f"{ev.get('first_step', signal.step_index)}). "
+            + (f"The closest tool the run declared is `{closest}`. " if closest else "")
+            + ("" if declared else "The run declared no tool list to compare against. ")
+        ).strip(),
+        why_it_matters=(
+            "An invented tool costs a step and tokens every time, and the model may go on "
+            "to report the action as done. It usually means the prompt mentions a tool "
+            "that was renamed or removed, or never lists the tools the agent really has."
+        ),
+        evidence_summary=(
+            f"Undeclared: {names_str}. "
+            + (f"Declared: {declared_str}. " if declared else "")
+            + f"Confidence: {int(signal.confidence * 100)}%."
+        ),
+        suggested_fixes=[
+            CodeFix(
+                description="Tell the model which tools exist",
+                language="text",
+                code=(
+                    "Add to system prompt:\n\n"
+                    f'"You can only call these tools: {", ".join(declared) or "<your tools>"}. '
+                    'If none of them fits, say so. Never invent a tool name."'
+                ),
+            ),
+            CodeFix(
+                description="Answer an unknown name with the real list, so the model can recover",
+                language="python",
+                code=(
+                    "def dispatch(name, args):\n"
+                    "    tool = TOOLS.get(name)\n"
+                    "    if tool is None:\n"
+                    "        return f\"Tool '{name}' not found. Available: {', '.join(TOOLS)}\"\n"
+                    "    return tool(**args)\n"
+                ),
+            ),
+        ],
+    )
+
+
 # RETRIEVED_CONTENT_INJECTION
 
 
@@ -3406,6 +3464,7 @@ TEMPLATES: Dict[FailureType, Callable[[FailureSignal], Explanation]] = {
     FailureType.UNREAD_TOOL_ERROR: explain_unread_tool_error,
     FailureType.TOOL_ARGUMENT_FABRICATION: explain_tool_argument_fabrication,
     FailureType.MALFORMED_TOOL_CALL: explain_malformed_tool_call,
+    FailureType.UNDECLARED_TOOL_CALL: explain_undeclared_tool_call,
     FailureType.RETRIEVED_CONTENT_INJECTION: explain_retrieved_content_injection,
     FailureType.HANDOFF_CONTEXT_LOSS: explain_handoff_context_loss,
     FailureType.AGENT_HANDOFF_FAILURE: explain_agent_handoff_failure,

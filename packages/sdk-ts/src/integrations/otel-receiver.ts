@@ -140,6 +140,7 @@ export class DunetraceOtelReceiver implements SpanExporter {
 
     try {
       await this._dt.run(agentId, { model }, async (run) => {
+        run._recordOnly = true; // it already happened, so there is nothing to stop
         for (const span of spans) emitSpan(run, span);
         run.finalAnswer();
       });

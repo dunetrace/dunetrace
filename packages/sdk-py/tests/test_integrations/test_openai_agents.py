@@ -5,11 +5,12 @@ These tests stub out the ``agents`` package so they run without installing
 openai-agents, and use lightweight fakes for the SDK's Trace/Span objects.
 """
 
+import json
 import sys
 import time
 import types
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 
 # ---------------------------------------------------------------------------
@@ -746,6 +747,103 @@ class TestStalePruning(unittest.TestCase):
         self.assertEqual(len(errored), 0)
         with proc._lock:
             self.assertIn("long", proc._runs)
+
+
+class TestInputSetAfterTheSpanStarts(unittest.TestCase):
+    """What the real SDK does. Reading the input at span start recorded every
+    tool call with empty arguments."""
+
+    def setUp(self):
+        self.proc, self.emitted = _make_processor()
+        self.proc.on_trace_start(_FakeTrace(metadata={"input": "q"}))
+        self.span = _FakeSpan("s1", "trace_1", _FunctionData(name="t", input=None))
+        self.proc.on_span_start(self.span)
+
+    def _called(self):
+        return [e for e in self.emitted if e.event_type is EventType.TOOL_CALLED]
+
+    def test_arguments_are_sent_with_the_start_time(self):
+        self.assertEqual(self._called(), [])
+        started = time.time()
+        self.span.span_data.input = '{"order": 1, "api_key": "sk-123"}'
+        self.proc.on_span_end(self.span)
+        (called,) = self._called()
+        # Redacted like every other tool call's.
+        self.assertEqual(json.loads(called.payload["args"])["order"], 1)
+        self.assertNotIn("sk-123", called.payload["args"])
+        self.assertLessEqual(called.timestamp, started)
+        kinds = [e.event_type for e in self.emitted[-2:]]
+        self.assertEqual(kinds, [EventType.TOOL_CALLED, EventType.TOOL_RESPONDED])
+
+    def test_a_tool_still_running_at_the_end_is_reported(self):
+        self.proc.on_trace_end(_FakeTrace())
+        self.assertEqual(len(self._called()), 1)
+        self.assertIsNot(self.emitted[-1].event_type, EventType.TOOL_CALLED)
+
+
+class TestGatedToolIsReportedOnce(unittest.TestCase):
+    """``@function_tool`` over ``@dt.tool`` is one call seen by two reporters."""
+
+    def _call(self, body, tool="wire_money"):
+        """Run ``body(dt)`` as the SDK would: inside ``tool``'s function span."""
+        from dunetrace import Dunetrace
+
+        dt = Dunetrace(endpoint="http://127.0.0.1:9", api_key="k")
+        self.addCleanup(dt.shutdown, timeout=1)
+        events = []
+        dt._emit = events.append
+        proc = DunetraceTracingProcessor(dt, agent_id="a")
+        trace = _FakeTrace()
+        span = _FakeSpan("s1", "trace_1", _FunctionData(tool, output="wired"))
+        proc.on_trace_start(trace)
+        proc.on_span_start(span)
+        tracing = sys.modules["agents.tracing"]
+        with patch.object(tracing, "get_current_span", lambda: span, create=True):
+            try:
+                body(dt)
+            finally:
+                proc.on_span_end(span)
+                proc.on_trace_end(trace)
+        return events
+
+    @staticmethod
+    def _names(events, kind):
+        return [e.payload["tool_name"] for e in events if e.event_type is kind]
+
+    def test_one_called_and_one_responded_with_the_output(self):
+        events = self._call(lambda dt: dt.tool("wire_money")(lambda amount: "wired")(5))
+        self.assertEqual(self._names(events, EventType.TOOL_CALLED), ["wire_money"])
+        responded = [e for e in events if e.event_type is EventType.TOOL_RESPONDED]
+        self.assertEqual([e.payload.get("output") for e in responded], ["wired"])
+
+    def test_a_different_tool_called_inside_is_still_reported(self):
+        def body(dt):
+            dt.tool("wire_money")(dt.tool("lookup")(lambda: "42"))()
+
+        events = self._call(body)
+        self.assertEqual(self._names(events, EventType.TOOL_CALLED), ["wire_money", "lookup"])
+        self.assertEqual(self._names(events, EventType.TOOL_RESPONDED), ["lookup", "wire_money"])
+
+    def test_a_helper_inside_a_plain_function_tool_is_reported(self):
+        events = self._call(lambda dt: dt.tool("lookup")(lambda: "42")())
+        self.assertCountEqual(self._names(events, EventType.TOOL_CALLED), ["wire_money", "lookup"])
+        self.assertCountEqual(
+            self._names(events, EventType.TOOL_RESPONDED), ["wire_money", "lookup"]
+        )
+
+    def test_policies_still_see_the_call(self):
+        from dunetrace.policies import PolicyViolation
+
+        def body(dt):
+            dt.add_policy(
+                name="one",
+                condition={"trigger": "tool_call_count", "operator": "gte", "value": 1},
+                action={"type": "stop"},
+            )
+            with self.assertRaises(PolicyViolation):
+                dt.tool("wire_money")(lambda amount: "wired")(5)
+
+        self._call(body)
 
 
 if __name__ == "__main__":

@@ -744,7 +744,7 @@ def _patch_openai(
         run = (
             None
             if _in_framework_call.get()
-            else resolve_run(client, "openai.chat.completions.create")
+            else resolve_run(client, "openai.chat.completions.create", messages)
         )
         t0 = time.monotonic()
         if run:
@@ -794,7 +794,7 @@ def _patch_openai(
             run = (
                 None
                 if _in_framework_call.get()
-                else resolve_run(client, "openai.chat.completions.create")
+                else resolve_run(client, "openai.chat.completions.create", messages)
             )
             t0 = time.monotonic()
             if run:
@@ -962,7 +962,11 @@ def _patch_anthropic(
 
     @functools.wraps(_orig_create)
     def _patched_create(self, *, model="unknown", messages=None, max_tokens=1024, **kwargs):
-        run = None if _in_framework_call.get() else resolve_run(client, "anthropic.messages.create")
+        run = (
+            None
+            if _in_framework_call.get()
+            else resolve_run(client, "anthropic.messages.create", messages)
+        )
         t0 = time.monotonic()
         if run:
             _safe_emit(
@@ -1007,7 +1011,7 @@ def _patch_anthropic(
             run = (
                 None
                 if _in_framework_call.get()
-                else resolve_run(client, "anthropic.messages.create")
+                else resolve_run(client, "anthropic.messages.create", messages)
             )
             t0 = time.monotonic()
             if run:
@@ -1065,7 +1069,7 @@ def _patch_anthropic(
                 run = (
                     None
                     if _in_framework_call.get()
-                    else resolve_run(client, "anthropic.messages.create")
+                    else resolve_run(client, "anthropic.messages.create", messages)
                 )
                 t0 = time.monotonic()
                 if run:
@@ -1287,7 +1291,9 @@ def _mistral_deployment(sub_sdk, server_url: Optional[str] = None) -> str:
 def _mistral_call_start(sub_sdk, model: str, kwargs: dict):
     """Common preamble for every patched Mistral method."""
     run = (
-        None if _in_framework_call.get() else resolve_run(_active_client(), "mistral.chat.complete")
+        None
+        if _in_framework_call.get()
+        else resolve_run(_active_client(), "mistral.chat.complete", kwargs.get("messages"))
     )
     t0 = time.monotonic()
     if run:
@@ -1714,7 +1720,11 @@ def _patch_botocore(
         if not _is_bedrock_llm_call(self, operation_name):
             return _orig_make_api_call(self, operation_name, api_params)
 
-        run = None if _in_framework_call.get() else resolve_run(client, "bedrock.invoke_model")
+        run = (
+            None
+            if _in_framework_call.get()
+            else resolve_run(client, "bedrock.invoke_model", api_params.get("messages"))
+        )
         model = api_params.get("modelId") or "unknown"
         t0 = time.monotonic()
         if run:
