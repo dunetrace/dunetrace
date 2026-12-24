@@ -80,12 +80,14 @@ class RateLimiter:
 
         rpm = self._default_rpm
         try:
-            from dunetrace_schemas.keys import hash_api_key
+            from dunetrace_schemas.keys import KEY_LOOKUP_TIMEOUT_S, hash_api_key
             from ingest_svc.db.postgres import get_pool
 
             pool = get_pool()
             if pool:
-                async with pool.acquire() as conn:
+                # Bounded because this runs before authentication: a database
+                # that stops answering must not keep the request from its 503.
+                async with pool.acquire(timeout=KEY_LOOKUP_TIMEOUT_S) as conn:
                     # Matched on the hash, like org_id_for_key. Both key minting
                     # paths write hash_api_key(key) into BOTH `key` and
                     # `key_hash` (the `key` column is NOT NULL from the pre-hash
@@ -99,6 +101,7 @@ class RateLimiter:
                     row = await conn.fetchrow(
                         "SELECT rate_limit_rpm FROM api_keys WHERE key_hash = $1 AND active = TRUE",
                         hash_api_key(api_key),
+                        timeout=KEY_LOOKUP_TIMEOUT_S,
                     )
                 if row:
                     rpm = row["rate_limit_rpm"]

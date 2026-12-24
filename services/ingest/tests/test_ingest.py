@@ -763,9 +763,12 @@ class TestVerifyApiKeyDevMode:
         # and correctly resolves to no org.
         from ingest_svc.db.postgres import org_id_for_key
 
+        pool, conn = _make_pool(fetchval_return=None)
+        conn.fetchrow = AsyncMock(return_value=None)
         monkeypatch.setattr("ingest_svc.db.postgres.settings.AUTH_MODE", "prod")
-        monkeypatch.setattr("ingest_svc.db.postgres._pool", None)
+        monkeypatch.setattr("ingest_svc.db.postgres._pool", pool)
         assert await org_id_for_key("dt_dev_anything") is None
+        conn.fetchrow.assert_awaited_once()
 
     async def test_db_error_never_logs_the_raw_api_key(self, monkeypatch, caplog):
         """CodeQL: clear-text logging of sensitive info. Some DB drivers embed
@@ -774,6 +777,7 @@ class TestVerifyApiKeyDevMode:
         the key itself, even when the underlying error object does contain it."""
         import logging
 
+        from dunetrace_schemas.keys import KeyLookupUnavailable
         from ingest_svc.db.postgres import org_id_for_key
 
         secret_key = "dt_live_super_secret_value_12345"
@@ -785,7 +789,7 @@ class TestVerifyApiKeyDevMode:
                 return f"query failed with param={secret_key!r}"
 
         class _FakeConn:
-            async def fetchrow(self, query, key):
+            async def fetchrow(self, query, key, **kwargs):
                 raise _LeakyError()
 
             async def __aenter__(self):
@@ -795,16 +799,16 @@ class TestVerifyApiKeyDevMode:
                 return False
 
         class _FakePool:
-            def acquire(self):
+            def acquire(self, **kwargs):
                 return _FakeConn()
 
         monkeypatch.setattr("ingest_svc.db.postgres.settings.AUTH_MODE", "prod")
         monkeypatch.setattr("ingest_svc.db.postgres._pool", _FakePool())
 
         with caplog.at_level(logging.ERROR, logger="dunetrace.ingest.db"):
-            result = await org_id_for_key(secret_key)
+            with pytest.raises(KeyLookupUnavailable):
+                await org_id_for_key(secret_key)
 
-        assert result is None
         assert secret_key not in caplog.text
         assert "_LeakyError" in caplog.text
 

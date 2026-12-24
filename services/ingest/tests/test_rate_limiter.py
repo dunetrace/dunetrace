@@ -243,7 +243,7 @@ class TestRateLimiterRpmCache(unittest.IsolatedAsyncioTestCase):
                 return f"query failed with param={secret_key!r}"
 
         class _FakeConn:
-            async def fetchrow(self, query, key):
+            async def fetchrow(self, query, key, **kwargs):
                 raise _LeakyError()
 
             async def __aenter__(self):
@@ -253,7 +253,7 @@ class TestRateLimiterRpmCache(unittest.IsolatedAsyncioTestCase):
                 return False
 
         class _FakePool:
-            def acquire(self):
+            def acquire(self, **kwargs):
                 return _FakeConn()
 
         limiter = RateLimiter(default_rpm=99)
@@ -274,7 +274,7 @@ class TestRateLimiterRpmCache(unittest.IsolatedAsyncioTestCase):
         limiter = RateLimiter(default_rpm=10)
 
         class _FakeConn:
-            async def fetchrow(self, query, key):
+            async def fetchrow(self, query, key, **kwargs):
                 return {"rate_limit_rpm": 250}
 
             async def __aenter__(self):
@@ -284,7 +284,7 @@ class TestRateLimiterRpmCache(unittest.IsolatedAsyncioTestCase):
                 return False
 
         class _FakePool:
-            def acquire(self):
+            def acquire(self, **kwargs):
                 return _FakeConn()
 
         with patch("ingest_svc.db.postgres.get_pool", return_value=_FakePool()):

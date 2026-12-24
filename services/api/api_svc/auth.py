@@ -35,6 +35,7 @@ from fastapi import Depends, HTTPException, Header, Request, status
 
 from api_svc.config import settings
 from api_svc.db.queries import verify_api_key_with_scopes
+from dunetrace_schemas.keys import KEY_LOOKUP_RETRY_AFTER_S, KeyLookupUnavailable
 from dunetrace_schemas.scopes import ADMIN, has_scope, normalise
 
 #: ``request.state`` attribute holding the memoised ``(org_id, scopes)``.
@@ -93,7 +94,16 @@ async def _resolve_caller_uncached(request: Request, authorization: Optional[str
     parts = authorization.strip().split()
     api_key = parts[-1] if parts else authorization
 
-    resolved = await verify_api_key_with_scopes(api_key)
+    try:
+        resolved = await verify_api_key_with_scopes(api_key)
+    except KeyLookupUnavailable:
+        # Not a verdict on the key. Raising also keeps it out of the
+        # per-request memo, which must only ever hold a resolved caller.
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication is temporarily unavailable; retry the request.",
+            headers={"Retry-After": str(KEY_LOOKUP_RETRY_AFTER_S)},
+        ) from None
     if resolved is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -121,7 +131,8 @@ async def require_org(
     request: Request,
     authorization: Optional[str] = Header(None, alias="Authorization"),
 ) -> str:
-    """FastAPI dependency that resolves the caller's org_id. Raises 401 if invalid.
+    """FastAPI dependency that resolves the caller's org_id. Raises 401 if invalid,
+    503 if the key could not be checked.
 
     Trusted path: an upstream auth layer has already validated the caller and forwards
     identity via x-internal-token + x-org-id headers (x-customer-id accepted as a

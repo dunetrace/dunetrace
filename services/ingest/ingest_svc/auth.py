@@ -2,9 +2,20 @@ from __future__ import annotations
 
 import secrets
 
-from fastapi import Request
+from fastapi import HTTPException, Request, status
 
+from dunetrace_schemas.keys import KEY_LOOKUP_RETRY_AFTER_S
 from ingest_svc.config import settings
+
+
+def key_lookup_unavailable() -> HTTPException:
+    """The response to KeyLookupUnavailable: retryable, and says nothing about
+    the key (it was never checked) or the cause (already logged by type)."""
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Authentication is temporarily unavailable; retry the request.",
+        headers={"Retry-After": str(KEY_LOOKUP_RETRY_AFTER_S)},
+    )
 
 
 def is_trusted(request: Request) -> bool:

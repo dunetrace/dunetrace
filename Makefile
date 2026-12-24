@@ -1,4 +1,4 @@
-.PHONY: up down logs build test test-sdk-py test-sdk-ts test-schema-parity check-schema-owners verify-boot-order verify-boot-order-existing
+.PHONY: up down logs build test test-sdk-py test-sdk-ts test-schema-parity check-schema-owners verify-boot-order verify-boot-order-existing verify-auth-outage
 
 up:
 	docker compose up -d
@@ -65,6 +65,12 @@ verify-boot-order:
 
 verify-boot-order-existing:
 	python scripts/verify_schema_boot_order.py
+
+# API-key authentication across a database outage, against a REAL Postgres and
+# both SDKs. Starts and stops its own container. Needs Docker, Node 22+ and
+# `npm ci` in packages/sdk-ts, so it is not part of `make test` either.
+verify-auth-outage:
+	python scripts/verify_auth_outage.py
 
 # Schema ownership: every table declared in exactly one place (a shared table in
 # migrations.py, a single-owner table in its service). Stdlib only. --check is a

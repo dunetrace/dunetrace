@@ -18,9 +18,11 @@ Auth (any one of, checked in this order):
     Dev mode (ENV=dev): unauthenticated requests resolve to the 'default' org.
 
 Missing or invalid auth is rejected with 401, and rejected requests never reach
-mapping or storage. Auth-rejection logs are throttled so a misconfigured sender
-can't flood them. A per-org kill switch (organizations.otel_ingestion_enabled)
-disables ingestion for one org with 403, on top of rate limiting.
+mapping or storage. When the key could not be checked at all (database
+unavailable) the answer is 503 + Retry-After, which OTLP exporters retry.
+Auth-rejection logs are throttled so a misconfigured sender can't flood them. A
+per-org kill switch (organizations.otel_ingestion_enabled) disables ingestion
+for one org with 403, on top of rate limiting.
 
 Agent identity:
     By default, service.name from each OTLP resourceSpan is used as agent_id.
@@ -44,7 +46,8 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from ingest_svc.auth import is_trusted
+from dunetrace_schemas.keys import KeyLookupUnavailable
+from ingest_svc.auth import is_trusted, key_lookup_unavailable
 from ingest_svc.body_limits import BodyTooLarge, read_bounded_body
 from ingest_svc.config import settings
 from ingest_svc.db import (
@@ -156,6 +159,15 @@ def _resource_api_key(resource_spans: list[dict]) -> str:
     return ""
 
 
+async def _org_id_or_503(api_key: str) -> str | None:
+    """org_id_for_key, with an unavailable lookup as a retryable 503. Not
+    recorded as an auth failure: that count means "the key is wrong"."""
+    try:
+        return await org_id_for_key(api_key)
+    except KeyLookupUnavailable:
+        raise key_lookup_unavailable() from None
+
+
 def _record_auth_failure(request: Request) -> None:
     global _last_auth_fail_log, _auth_fail_count
     _auth_fail_count += 1
@@ -242,7 +254,7 @@ async def receive_otlp_traces(
     # never buys a decompression pass off us and a legitimate one is identified
     # before we spend the work. Defence in depth behind _gunzip_bounded's cap.
     if not trusted:
-        org_id = await org_id_for_key(_header_api_key(request))
+        org_id = await _org_id_or_503(_header_api_key(request))
 
     try:
         resource_spans = _decode_body(raw_body, content_type, content_encoding)
@@ -259,7 +271,7 @@ async def receive_otlp_traces(
     # ── Auth, part 2: the dunetrace.api_key resource attribute ───────────────
     if not trusted and org_id is None:
         resource_key = _resource_api_key(resource_spans)
-        org_id = await org_id_for_key(resource_key) if resource_key else None
+        org_id = await _org_id_or_503(resource_key) if resource_key else None
         if org_id is None:
             stats.record_auth_failure()
             _record_auth_failure(request)

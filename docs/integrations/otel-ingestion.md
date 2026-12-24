@@ -131,6 +131,9 @@ it.
 **415 unsupported content-type.** Send `application/json` or
 `application/x-protobuf`.
 
+**503.** The API key could not be checked because the database is unavailable. The
+key itself may be fine. Exporters retry this on their own; honor `Retry-After`.
+
 **429.** You are over the per-org span rate. Honor the `Retry-After` header, or
 ask to raise the limit.
 
