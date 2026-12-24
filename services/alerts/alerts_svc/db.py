@@ -394,7 +394,7 @@ async def fetch_weekly_digest_data(org_id: str) -> dict[str, Any]:
                 COUNT(DISTINCT fs.id)                  AS total_signals
             FROM processed_runs pr
             LEFT JOIN failure_signals fs
-                ON fs.run_id = pr.run_id AND fs.shadow = FALSE
+                ON fs.org_id = pr.org_id AND fs.run_id = pr.run_id AND fs.shadow = FALSE
             WHERE pr.org_id = $1
               AND pr.processed_at >= NOW() - INTERVAL '7 days'
             """,
@@ -404,19 +404,23 @@ async def fetch_weekly_digest_data(org_id: str) -> dict[str, Any]:
         # Top failure types by affected run count
         top_failures = await conn.fetch(
             """
+            WITH window_runs AS (
+                SELECT org_id, run_id
+                FROM processed_runs
+                WHERE org_id = $1
+                  AND processed_at >= NOW() - INTERVAL '7 days'
+            )
             SELECT
                 fs.failure_type,
                 COUNT(DISTINCT fs.run_id)::int  AS affected_runs,
-                COUNT(DISTINCT pr.run_id)::int  AS total_runs,
+                (SELECT COUNT(*) FROM window_runs)::int  AS total_runs,
                 ROUND(
                     COUNT(DISTINCT fs.run_id)::numeric
-                    / NULLIF(COUNT(DISTINCT pr.run_id), 0), 3
+                    / NULLIF((SELECT COUNT(*) FROM window_runs), 0), 3
                 )                               AS rate
-            FROM processed_runs pr
+            FROM window_runs pr
             JOIN failure_signals fs
-                ON fs.run_id = pr.run_id AND fs.shadow = FALSE
-            WHERE pr.org_id = $1
-              AND pr.processed_at >= NOW() - INTERVAL '7 days'
+                ON fs.org_id = pr.org_id AND fs.run_id = pr.run_id AND fs.shadow = FALSE
             GROUP BY fs.failure_type
             ORDER BY affected_runs DESC
             LIMIT 5
@@ -434,7 +438,7 @@ async def fetch_weekly_digest_data(org_id: str) -> dict[str, Any]:
                     COUNT(DISTINCT pr.run_id)  AS run_count
                 FROM processed_runs pr
                 JOIN failure_signals fs
-                    ON fs.run_id = pr.run_id AND fs.shadow = FALSE
+                    ON fs.org_id = pr.org_id AND fs.run_id = pr.run_id AND fs.shadow = FALSE
                 WHERE pr.org_id = $1
                   AND pr.processed_at >= NOW() - INTERVAL '7 days'
                 GROUP BY pr.agent_id
@@ -445,7 +449,7 @@ async def fetch_weekly_digest_data(org_id: str) -> dict[str, Any]:
                     fs.failure_type
                 FROM processed_runs pr
                 JOIN failure_signals fs
-                    ON fs.run_id = pr.run_id AND fs.shadow = FALSE
+                    ON fs.org_id = pr.org_id AND fs.run_id = pr.run_id AND fs.shadow = FALSE
                 WHERE pr.org_id = $1
                   AND pr.processed_at >= NOW() - INTERVAL '7 days'
                 GROUP BY pr.agent_id, fs.failure_type
@@ -463,25 +467,31 @@ async def fetch_weekly_digest_data(org_id: str) -> dict[str, Any]:
         # Systemic patterns: failure types at ≥10% of runs per agent in last 7 days
         systemic = await conn.fetch(
             """
+            WITH window_runs AS (
+                SELECT org_id, agent_id, run_id
+                FROM processed_runs
+                WHERE org_id = $1
+                  AND processed_at >= NOW() - INTERVAL '7 days'
+            ),
+            -- The denominator is every run the agent made. Counted on the joined
+            -- rows below it would be the affected runs again, and every rate 100%.
+            agent_totals AS (
+                SELECT agent_id, COUNT(*) AS total_runs
+                FROM window_runs
+                GROUP BY agent_id
+            )
             SELECT
                 pr.agent_id,
                 fs.failure_type,
-                COUNT(DISTINCT pr.run_id)::int  AS total_runs,
+                t.total_runs::int               AS total_runs,
                 COUNT(DISTINCT fs.run_id)::int  AS affected_runs,
-                ROUND(
-                    COUNT(DISTINCT fs.run_id)::numeric
-                    / NULLIF(COUNT(DISTINCT pr.run_id), 0), 3
-                )                               AS rate
-            FROM processed_runs pr
+                ROUND(COUNT(DISTINCT fs.run_id)::numeric / t.total_runs, 3) AS rate
+            FROM window_runs pr
             JOIN failure_signals fs
-                ON fs.run_id = pr.run_id AND fs.shadow = FALSE
-            WHERE pr.org_id = $1
-              AND pr.processed_at >= NOW() - INTERVAL '7 days'
-            GROUP BY pr.agent_id, fs.failure_type
-            HAVING ROUND(
-                COUNT(DISTINCT fs.run_id)::numeric
-                / NULLIF(COUNT(DISTINCT pr.run_id), 0), 3
-            ) >= 0.10
+                ON fs.org_id = pr.org_id AND fs.run_id = pr.run_id AND fs.shadow = FALSE
+            JOIN agent_totals t ON t.agent_id = pr.agent_id
+            GROUP BY pr.agent_id, fs.failure_type, t.total_runs
+            HAVING ROUND(COUNT(DISTINCT fs.run_id)::numeric / t.total_runs, 3) >= 0.10
             ORDER BY rate DESC
             LIMIT 10
             """,
@@ -546,7 +556,8 @@ async def fetch_signal_rate_context(
                         3
                     ) AS rate
                 FROM processed_runs pr
-                JOIN failure_signals fs
+                -- LEFT: total_runs must count the runs that did NOT fire this.
+                LEFT JOIN failure_signals fs
                     ON fs.run_id    = pr.run_id
                     AND fs.org_id   = pr.org_id
                     AND fs.agent_id = pr.agent_id

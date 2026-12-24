@@ -415,6 +415,9 @@ services:
       # diffs, custom-detector translation, issue summaries). Unset = first
       # configured key wins. Distinct from SEMANTIC_LLM_PROVIDER.
       API_LLM_PROVIDER: ${API_LLM_PROVIDER:-}
+      API_LLM_RATE_LIMIT_RPM: ${API_LLM_RATE_LIMIT_RPM:-20}
+      API_LLM_DAILY_LIMIT: ${API_LLM_DAILY_LIMIT:-500}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
       MISTRAL_API_KEY: ${MISTRAL_API_KEY:-}
       PAGE_SIZE_DEFAULT: ${PAGE_SIZE_DEFAULT:-50}
       PAGE_SIZE_MAX: ${PAGE_SIZE_MAX:-500}

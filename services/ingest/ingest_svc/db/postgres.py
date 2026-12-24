@@ -617,6 +617,7 @@ CONTENT_EVIDENCE_KEYS: tuple[str, ...] = (
     "args_snippet",  # TOOL_ARGUMENT_FABRICATION, UNGROUNDED_DESTINATION, MALFORMED_TOOL_CALL
     "write_keys",  # MEMORY_GROWTH_PATTERN -- caller memory keys (often user/tenant ids)
     "read_keys",  # MEMORY_GROWTH_PATTERN
+    "undeclared_tools",  # UNDECLARED_TOOL_CALL -- names the model made up, so any text
     "content_snippet",  # RETRIEVED_CONTENT_INJECTION — retrieved text
     "value_snippet",  # MEMORY_POISONING — memory value
     "fabricated_entity",  # TOOL_ARGUMENT_FABRICATION — the entity itself

@@ -15,13 +15,12 @@ import type {
   ToolSet,
   LanguageModel,
   LanguageModelUsage,
-  TypedToolCall,
   TypedToolResult,
   TypedToolError,
 } from "ai";
 import { getCurrentRun, type Dunetrace } from "../client.js";
 import { openEntryRun, runStorage } from "../context.js";
-import { resultLength } from "../util.js";
+import { resultLength, safeEmit } from "../util.js";
 import type { DunetraceRun } from "../run.js";
 import type { RunOptions } from "../models.js";
 
@@ -59,8 +58,15 @@ function injectStepInstrumentation<OPTIONS extends GenerateTextOptions | StreamT
   const userOnStepEnd   = opts.onStepEnd;
   let   stepStart       = Date.now();
 
+  run._throwIfStopped();
   return {
     ...opts,
+    ...(opts.tools ? { tools: gateTools(run, opts.tools as ToolSet) } : {}),
+    // The AI SDK swallows what a callback throws, so a stop fired by a step ends
+    // the loop here. Without a stopWhen there is only ever one step.
+    ...(opts.stopWhen
+      ? { stopWhen: [opts.stopWhen, () => run._stopPending() !== null].flat() }
+      : {}),
     onStepStart: async (event: unknown) => {
       stepStart = Date.now();
       if (userOnStepStart) await (userOnStepStart as (e: unknown) => unknown)(event);
@@ -70,6 +76,34 @@ function injectStepInstrumentation<OPTIONS extends GenerateTextOptions | StreamT
       if (userOnStepEnd) await (userOnStepEnd as (s: unknown) => unknown)(step);
     },
   } as OPTIONS;
+}
+
+/**
+ * Check policies before each tool runs. A refused call becomes a tool error the
+ * model sees, which is what the AI SDK does with anything `execute` throws. The
+ * call itself is reported with its step, by emitStepEvents.
+ */
+function gateTools(run: DunetraceRun, tools: ToolSet): ToolSet {
+  type Execute = (input: unknown, options: unknown) => unknown;
+  return Object.fromEntries(Object.entries(tools).map(([name, tool]) => {
+    const execute = (tool as { execute?: Execute }).execute;
+    if (typeof execute !== "function") return [name, tool];
+    const gated: Execute = (input, options) => {
+      run._throwIfStopped(false);
+      const approval = run._approvalFor(name, toolArgs(input));
+      // Untouched unless a policy applies: a tool may return a stream.
+      if (!approval) return execute.call(tool, input, options);
+      return approval().then(async () => {
+        run._throwIfStopped(false); // may have fired while the human decided
+        const result = execute.call(tool, input, options);
+        if (typeof (result as AsyncIterable<unknown> | null)?.[Symbol.asyncIterator] !== "function") return result;
+        let last: unknown;
+        for await (const part of result as AsyncIterable<unknown>) last = part;
+        return last; // what the AI SDK takes as a streaming tool's result
+      });
+    };
+    return [name, Object.assign(Object.create(Object.getPrototypeOf(tool)), tool, { execute: gated })];
+  })) as ToolSet;
 }
 
 /** Inject Dunetrace callbacks into generateText options. No-op outside a run. */
@@ -98,10 +132,15 @@ export function instrumentStreamTextOptions<OPTIONS extends StreamTextOptions>(
 export function wrapGenerateText(generateTextFn: typeof generateText): typeof generateText {
   const wrapped = (async (opts: GenerateTextOptions) => {
     const handle = openEntryRun("ai.generateText");
-    if (!handle) return generateTextFn(instrumentGenerateTextOptions(opts));
+    if (!handle) {
+      const result = await generateTextFn(instrumentGenerateTextOptions(opts));
+      getCurrentRun()?._throwIfStopped();
+      return result;
+    }
     return runStorage.run(handle.run, async () => {
       try {
         const result = await generateTextFn(instrumentGenerateTextOptions(opts));
+        handle.run._throwIfStopped();
         handle.run.finalAnswer();
         handle.finish();
         return result;
@@ -140,7 +179,7 @@ export function wrapStreamText(streamTextFn: typeof streamText): typeof streamTe
       ...opts,
       onFinish: async (event: unknown) => {
         try { if (user.onFinish) await user.onFinish(event); }
-        finally { handle.run.finalAnswer(); handle.finish(); }
+        finally { handle.run.finalAnswer(); handle.finish(handle.run._stopPending() ?? undefined); }
       },
       onError: async (event: unknown) => {
         try {
@@ -230,34 +269,33 @@ function emitStepEvents(
   latencyMs: number,
 ): void {
   const usage = normalizeUsage(step.usage);
-  run.llmCalled(model, usage.promptTokens);
-  run.llmResponded({
+  // The step is over, so a stop cannot undo it. Report all of it; the loop ends next.
+  const report = (emit: () => void): void => safeEmit(() => run._deferStop(emit), "AI SDK step");
+  report(() => run.llmCalled(model, usage.promptTokens));
+  report(() => run.llmResponded({
     promptTokens:     usage.promptTokens,
     completionTokens: usage.completionTokens,
     latencyMs,
     finishReason:     step.finishReason ?? "stop",
     outputText:       step.text ?? "",
-  });
+  }));
 
   for (const tc of step.toolCalls) {
-    emitToolCalled(run, tc);
+    report(() => run._recordToolCall(tc.toolName ?? "tool", toolArgs(tc.input), true));
   }
   for (const tr of step.toolResults) {
-    emitToolResult(run, tr);
+    report(() => emitToolResult(run, tr));
   }
   // Tool executions that threw surface as `tool-error` parts in the step content.
   for (const part of step.content) {
-    if (part.type === "tool-error") emitToolError(run, part);
+    if (part.type === "tool-error") report(() => emitToolError(run, part));
   }
 }
 
-function emitToolCalled(run: DunetraceRun, tc: TypedToolCall<ToolSet>): void {
-  const name = tc.toolName ?? "tool";
-  const raw  = tc.input;
-  const args = (typeof raw === "object" && raw !== null && !Array.isArray(raw))
+function toolArgs(raw: unknown): Record<string, unknown> {
+  return (typeof raw === "object" && raw !== null && !Array.isArray(raw))
     ? raw as Record<string, unknown>
     : { value: raw };
-  run.toolCalled(name, args);
 }
 
 // AI SDK's StepResult exposes no per-tool timing, so latency is reported as 0.

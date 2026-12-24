@@ -7,11 +7,11 @@ description field instead of Slack's Block Kit."""
 
 from __future__ import annotations
 
-import os
 
+from alerts_svc.config import settings
 from explainer_svc.models import Explanation
 
-_DASHBOARD_BASE = os.getenv("DASHBOARD_URL", "https://app.dunetrace.io")
+_DASHBOARD_BASE = settings.DASHBOARD_URL
 
 
 def format_linear_issue(explanation: Explanation) -> tuple[str, str]:

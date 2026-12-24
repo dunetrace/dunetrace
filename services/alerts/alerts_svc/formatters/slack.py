@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 import json
-import os
 import re
 
+from alerts_svc.config import settings
 from explainer_svc.models import Explanation
 
 _SEVERITY_COLORS = {
@@ -19,7 +19,7 @@ _SEVERITY_EMOJI = {
     "MEDIUM": ":large_yellow_circle:",
     "LOW": ":white_circle:",
 }
-_DASHBOARD_BASE = os.getenv("DASHBOARD_URL", "https://app.dunetrace.io")
+_DASHBOARD_BASE = settings.DASHBOARD_URL
 
 
 def _fmt_tok(n: int) -> str:

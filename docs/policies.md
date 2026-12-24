@@ -28,7 +28,7 @@ Policy checks are synchronous and O(1) — running totals for `error_count` and 
 
 ## Where policies are enforced
 
-Policies run inside the Python SDK, on events that pass through a run object.
+Policies run inside the SDK, on events that pass through a run object.
 An integration that only records events after the fact cannot enforce anything,
 and a dry-run policy there reports no firings either. **Zero firings in dry run
 is only evidence if your framework is covered below.**
@@ -41,13 +41,23 @@ is only evidence if your framework is covered below.**
 | AutoGen | yes, on LLM calls; surfaces as AutoGen's `RuntimeError` | only tools wrapped in `@dt.tool` |
 | OpenAI Agents SDK | only on `@dt.tool` functions | only tools wrapped in `@dt.tool` |
 | smolagents step callback | only after the step has run | no, the tool has already run; wrap it in `@dt.tool` |
-| Hermes, Haystack | no | no |
+| Hermes | yes, by refusing tool calls | yes, within Hermes's hook timeout |
+| Haystack | no | no |
 | OpenTelemetry ingestion | no | no |
-| TypeScript SDK | no | no |
+| TypeScript: `dt.tool()`, instrumented `fetch`, or `run.toolCalled()` before the tool | yes | yes, for `async` tools |
+| TypeScript: Vercel AI SDK wrappers | yes, after the step it fires in | yes; the model sees a tool error and carries on |
 
-With the OpenAI Agents SDK, a function wrapped in both `function_tool` and
-`@dt.tool` is recorded twice, once by each, so its tool-call counts double.
-Wrap only the tools you need to gate.
+**Hermes** can refuse a tool call but not end a turn. A `stop` refuses the call
+it fires on and every later tool call in that turn; the model answers without
+tools, and the run is recorded as errored. For `require_approval`, Hermes gives
+a hook 30 seconds and then refuses the call, so raise
+`plugins.hook_callback_timeout` in its config above the policy's `timeout_s`.
+
+**TypeScript** has every trigger except `signal`: it has no in-process
+detectors, so a `signal` policy is refused locally and skipped, with a warning,
+when it comes from the dashboard. A `stop` that fires on an LLM response is
+raised at the run's next LLM or tool call, or when `dt.run()` ends. See
+[Policies and approvals](integrate-typescript-agent.md#policies-and-approvals).
 
 [Implicit runs](integrations/auto-instrumentation.md#runs-that-open-themselves)
 are record-only everywhere: open a real run around anything you want guarded.
@@ -56,6 +66,12 @@ are record-only everywhere: open a real run around anything you want guarded.
 > to 0.6.1, a **denied** approval did not stop the tool in either one, and a
 > `stop` policy did not stop a CrewAI run. On LangChain, `args.*` conditions
 > also only matched as `args.input.*`; both forms work now.
+>
+> Up to 0.6.2, policies created in the dashboard reached only runs opened by
+> `dt.run()`: the OpenAI Agents processor and a LangChain callback used on its
+> own never fetched them. Hermes enforced nothing, and a `@dt.tool` under
+> `function_tool` was recorded twice. The TypeScript SDK evaluated no policies up
+> to 0.7.3.
 
 ---
 
@@ -67,7 +83,7 @@ below) can only ever match a **structural** detector signal — never a
 choice; it's true by construction: `trigger="signal"`
 runs the SDK's own in-process detector battery
 (`dunetrace.detectors.run_detectors` over the per-agent list built from
-`GET /v1/detector-config` — the 33 in-path detectors of the 37 in
+`GET /v1/detector-config` — the 34 in-path detectors of the 38 in
 [docs/detectors.md](detectors.md), with the server's `detectors.yml`
 thresholds, packs and P75 baselines applied, or the `TIER1_DETECTORS` class
 defaults until that first fetch succeeds) synchronously, inside your

@@ -81,8 +81,18 @@ for await (const chunk of result.textStream) {
 }
 ```
 
-Runtime policies and approvals are Python-only today, so nothing is blocked or
-gated here. See [Where policies are enforced](policies.md#where-policies-are-enforced).
+## Policies and approvals
+
+The wrappers check [policies](integrate-typescript-agent.md#policies-and-approvals)
+too:
+
+- **`require_approval`** holds the tool until a human decides. If they deny it,
+  the tool does not run and the model sees a tool error.
+- **`stop`** takes effect once the current step's tools have finished.
+  `generateText` then rejects with `PolicyViolation`. A stream ends early and its
+  run is recorded as errored.
+
+Don't also wrap the same tool in `dt.tool()`: a gated call would ask twice.
 
 ## Verification
 

@@ -197,8 +197,8 @@ window with `?days=`.
 ## Limits
 
 Dry run sees what enforcement would see, and no more. On an integration that
-does not evaluate policies (the TypeScript SDK, Hermes, Haystack, OpenTelemetry
-ingestion, and OpenAI Agents tools without `@dt.tool`) a policy reports no
+does not evaluate policies (Haystack, OpenTelemetry ingestion, and OpenAI
+Agents tools without `@dt.tool`) a policy reports no
 firings because it never runs. Check
 [Where policies are enforced](../policies.md#where-policies-are-enforced) before
 reading a zero as good news.

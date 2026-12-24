@@ -116,7 +116,9 @@ class Settings:
     DIGEST_ENABLED: bool = os.getenv("DIGEST_ENABLED", "true").lower() == "true"
     DIGEST_DAY: int = int(os.getenv("DIGEST_DAY", "0"))  # 0=Monday … 6=Sunday
     DIGEST_HOUR: int = int(os.getenv("DIGEST_HOUR", "9"))  # UTC hour to send
-    DASHBOARD_URL: str = os.getenv("DASHBOARD_URL", "https://app.dunetrace.io")
+    # Base of every "View Run" link. Same default as the compose files; there is
+    # no hosted dashboard to fall back to.
+    DASHBOARD_URL: str = (os.getenv("DASHBOARD_URL") or "http://localhost:3000").rstrip("/")
 
     @property
     def slack_enabled(self) -> bool:

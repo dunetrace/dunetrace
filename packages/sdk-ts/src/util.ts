@@ -1,3 +1,4 @@
+import { isPolicyError } from "./policies.js";
 import { safeJsonStringify } from "./redaction.js";
 
 /**
@@ -28,11 +29,14 @@ export function resultLength(v: unknown): number {
  * customer redact hook that throws — must never turn a working call into a
  * failed one, so every emit on the customer path goes through here. Same
  * guarantee as the Python SDK's `_safe_emit`.
+ *
+ * A policy's own errors are not failures and do get through.
  */
 export function safeEmit(emit: () => void, context = "instrumentation"): void {
   try {
     emit();
   } catch (err) {
+    if (isPolicyError(err)) throw err;
     const suffix = err instanceof Error ? `: ${err.message}` : err ? `: ${String(err)}` : "";
     console.warn(
       `[dunetrace] ${context} failed to emit an event (call itself is unaffected)${suffix}`,

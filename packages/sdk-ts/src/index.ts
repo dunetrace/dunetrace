@@ -11,6 +11,18 @@ export {
 } from "./auto.js";
 export { DunetraceRun } from "./run.js";
 export { agentVersion } from "./hash.js";
+export {
+  ApprovalDenied,
+  Policy,
+  PolicyConfigError,
+  PolicyViolation,
+  type PolicyAction,
+  type PolicyActionType,
+  type PolicyCondition,
+  type PolicyMode,
+  type PolicyOptions,
+  type PolicyTrigger,
+} from "./policies.js";
 // The OTel bootstrap (init/shutdown/isEnabled/forceFlush) is the "dunetrace/otel"
 // subpath, not re-exported here: its declarations reference @opentelemetry/*
 // types, which a core-only consumer does not have installed.
