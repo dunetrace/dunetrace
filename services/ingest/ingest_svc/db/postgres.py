@@ -1132,10 +1132,10 @@ async def get_agent_quota_by_key(api_key: str, agent_id: str) -> Optional[float]
     the 0.20 default. It failed by returning no rows, so nothing logged."""
     if not _pool:
         return None
-    from dunetrace_schemas.keys import hash_api_key
+    from dunetrace_schemas.keys import KEY_LOOKUP_TIMEOUT_S, hash_api_key
 
     try:
-        async with _pool.acquire() as conn:
+        async with _pool.acquire(timeout=KEY_LOOKUP_TIMEOUT_S) as conn:
             row = await conn.fetchrow(
                 """
                 SELECT q.quota_pct FROM agent_rate_quotas q
@@ -1144,6 +1144,7 @@ async def get_agent_quota_by_key(api_key: str, agent_id: str) -> Optional[float]
                 """,
                 hash_api_key(api_key),
                 agent_id,
+                timeout=KEY_LOOKUP_TIMEOUT_S,
             )
         return float(row["quota_pct"]) if row else None
     except Exception as exc:
@@ -1191,9 +1192,13 @@ async def set_agent_quota(key_id: int, agent_id: str, quota_pct: float) -> None:
 
 
 async def org_id_for_key(api_key: str) -> Optional[str]:
-    """Returns org_id if the key is valid, None otherwise. In dev mode, any dt_dev_* key
+    """Returns org_id if the key is valid, None if it is not. In dev mode, any dt_dev_* key
     (or no key at all) resolves to the 'default' org — a real row created by the
     multi-tenancy migration, not a sentinel.
+
+    None is a verdict: the lookup ran and no active key matched (or there was no
+    key to look up). When the lookup could not run this raises
+    KeyLookupUnavailable instead, which callers must answer with a 503, not a 401.
 
     Named for what it returns. As ``verify_api_key`` its name matched CodeQL's
     ``api.?key`` password heuristic, which made the returned org_id — a tenant
@@ -1204,17 +1209,29 @@ async def org_id_for_key(api_key: str) -> Optional[str]:
     if settings.is_dev and (not api_key or api_key.startswith("dt_dev_")):
         return "default"
 
-    if not _pool:
+    if not api_key:
         return None
 
-    from dunetrace_schemas.keys import hash_api_key
+    from dunetrace_schemas.keys import KEY_LOOKUP_TIMEOUT_S, KeyLookupUnavailable, hash_api_key
 
     try:
-        async with _pool.acquire() as conn:
+        key_hash = hash_api_key(api_key)
+    except UnicodeEncodeError:
+        # A lone surrogate, which JSON can carry. No minted key contains one, so
+        # this is an invalid key, not a lookup worth retrying.
+        return None
+
+    if not _pool:
+        logger.error("org_id_for_key failed: no database pool")
+        raise KeyLookupUnavailable()
+
+    try:
+        async with _pool.acquire(timeout=KEY_LOOKUP_TIMEOUT_S) as conn:
             row = await conn.fetchrow(
                 # Matched on the hash: the database never holds the secret.
                 "SELECT org_id FROM api_keys WHERE key_hash = $1 AND active = TRUE",
-                hash_api_key(api_key),
+                key_hash,
+                timeout=KEY_LOOKUP_TIMEOUT_S,
             )
         return row["org_id"] if row else None
     except Exception as exc:
@@ -1223,7 +1240,7 @@ async def org_id_for_key(api_key: str) -> Optional[str]:
         # api_key) in error message strings, which would otherwise put a
         # live credential in plaintext logs.
         logger.error("org_id_for_key failed: %s", type(exc).__name__)
-        return None
+        raise KeyLookupUnavailable() from None
 
 
 async def fetch_otel_ingestion_enabled(org_id: str) -> bool:

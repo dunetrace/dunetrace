@@ -439,6 +439,7 @@ The entry point for all SDK traffic. Its only job is to accept events as fast as
 - Authenticates via `api_keys` table and resolves the caller's `org_id`; every event is tagged with it before being written — see [Database Schema](#database-schema)
 - Writes the batch to Postgres, then returns `202 Accepted` — the 202 is a promise that the events are committed
 - A store failure or a row shortfall returns `503` with a `Retry-After` header (5s) and a generic detail; the SDK keeps the batch and re-sends it whole. Nothing is acknowledged that was not written
+- An API key that could not be checked (no pool, connection refused or lost, lookup timeout) is also a `503` with `Retry-After`, on every authenticated ingest route and on the Customer API. `401` means the lookup ran and found no active key, or no key was sent. The difference matters because SDKs drop a batch on `401`
 - Never does any detection logic
 - `POST /v1/deploy` — accepts deploy markers from `dt.mark_deploy()` and writes to the `deploy_events` table synchronously (no background task; deploy markers are rare and low-volume)
 

@@ -14,8 +14,9 @@ import uuid
 from fastapi import APIRouter, HTTPException, Query, Request, status
 
 from dunetrace_schemas import metrics as _metrics
+from dunetrace_schemas.keys import KeyLookupUnavailable
 from dunetrace_schemas.scopes import ADMIN
-from ingest_svc.auth import is_trusted
+from ingest_svc.auth import is_trusted, key_lookup_unavailable
 from ingest_svc.db import (
     get_event_store,
     get_pool,
@@ -89,7 +90,8 @@ class PersistError(Exception):
 
 
 async def _resolve_org_id(request: Request, api_key: str) -> str:
-    """Resolve the org_id for this request. Raises 401 if it can't be resolved.
+    """Resolve the org_id for this request. Raises 401 if the caller has no valid
+    identity, 503 if the key could not be checked.
 
     Trusted path: dunetrace-cloud's gateway has already authenticated the caller
     and forwards its org identity via a header — no api_keys lookup here.
@@ -117,7 +119,10 @@ async def _resolve_org_id(request: Request, api_key: str) -> str:
     # turns into a silent authorisation, and a caller rejected here could be
     # admitted by a stale cache. One extra indexed lookup on a hashed key is a
     # fair price for keeping the auth decision self-contained.
-    org_id = await org_id_for_key(api_key)
+    try:
+        org_id = await org_id_for_key(api_key)
+    except KeyLookupUnavailable:
+        raise key_lookup_unavailable() from None
     if org_id is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

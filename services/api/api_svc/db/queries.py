@@ -365,13 +365,17 @@ async def fetch_otel_receiver_stats(org_id: str, hours: int = 24) -> list[dict]:
 
 
 async def verify_api_key(key: str) -> Optional[str]:
-    """Returns org_id if valid, None otherwise. Dev mode accepts anything."""
+    """Returns org_id if valid, None if not. Dev mode accepts anything.
+    Raises KeyLookupUnavailable, like verify_api_key_with_scopes."""
     resolved = await verify_api_key_with_scopes(key)
     return resolved[0] if resolved else None
 
 
 async def verify_api_key_with_scopes(key: str) -> Optional[tuple]:
-    """(org_id, scopes) if valid, None otherwise.
+    """(org_id, scopes) if valid, None if the lookup ran and no active key matched.
+
+    Raises KeyLookupUnavailable when the lookup could not run, so that an outage
+    is a retryable 503 rather than "invalid key" (see dunetrace_schemas.keys).
 
     Scopes are what stop an agent's own credential from granting the approval
     it is waiting on — see dunetrace_schemas.scopes.
@@ -382,16 +386,25 @@ async def verify_api_key_with_scopes(key: str) -> Optional[tuple]:
         # Dev mode already disables auth entirely; withholding scopes here would
         # only break the local quickstart without protecting anything.
         return ("default", (ADMIN,))
-    if not _pool:
-        return None
-    from dunetrace_schemas.keys import hash_api_key
+    from dunetrace_schemas.keys import KEY_LOOKUP_TIMEOUT_S, KeyLookupUnavailable, hash_api_key
 
-    async with _pool.acquire() as conn:
-        row = await conn.fetchrow(
-            # Matched on the hash: the database never holds the secret.
-            "SELECT org_id, scopes FROM api_keys WHERE key_hash = $1 AND active = TRUE",
-            hash_api_key(key),
-        )
+    if not _pool:
+        logger.error("API key lookup failed: no database pool")
+        raise KeyLookupUnavailable()
+
+    key_hash = hash_api_key(key)
+    try:
+        async with _pool.acquire(timeout=KEY_LOOKUP_TIMEOUT_S) as conn:
+            row = await conn.fetchrow(
+                # Matched on the hash: the database never holds the secret.
+                "SELECT org_id, scopes FROM api_keys WHERE key_hash = $1 AND active = TRUE",
+                key_hash,
+                timeout=KEY_LOOKUP_TIMEOUT_S,
+            )
+    except Exception as exc:
+        # Type name only: driver errors can embed the DSN or bound parameters.
+        logger.error("API key lookup failed: %s", type(exc).__name__)
+        raise KeyLookupUnavailable() from None
     if not row:
         return None
     return (row["org_id"], normalise(row["scopes"]))

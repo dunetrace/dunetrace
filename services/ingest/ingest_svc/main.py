@@ -364,7 +364,10 @@ def create_app() -> FastAPI:
                 if api_key:
                     org_id = await org_id_for_key(api_key)
         except Exception as exc:
-            logger.warning("Failed to set org context: %s", exc)
+            # Context only: the route authenticates for itself and answers a
+            # KeyLookupUnavailable with 503. Type name only, because this block
+            # handles the raw key (see org_id_for_key).
+            logger.warning("Failed to set org context: %s", type(exc).__name__)
 
         request.state.agent_id = agent_id
         request.state.org_id = org_id

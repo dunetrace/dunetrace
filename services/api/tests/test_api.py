@@ -426,16 +426,23 @@ class TestDbLayer(unittest.IsolatedAsyncioTestCase):
         """The other half of the fail-closed contract: with auth on and no
         matching row, an arbitrary key must not resolve to an org.
 
-        `_pool` is pinned to None rather than inherited — other tests in this
-        class install mock pools, and a leftover mock would answer the key
-        lookup and make this pass or fail on test ordering.
+        `_pool` is pinned rather than inherited — other tests in this class
+        install mock pools, and a leftover mock would answer the key lookup and
+        make this pass or fail on test ordering. It answers with no row; a
+        missing pool is an outage, not an unknown key (see
+        test_key_lookup_unavailable.py).
         """
         import api_svc.db.queries as q
 
         original_mode = q.settings.AUTH_MODE
         original_pool = q._pool
+        conn = MagicMock()
+        conn.fetchrow = AsyncMock(return_value=None)
+        pool = MagicMock()
+        pool.acquire.return_value.__aenter__ = AsyncMock(return_value=conn)
+        pool.acquire.return_value.__aexit__ = AsyncMock(return_value=False)
         q.settings.AUTH_MODE = "prod"
-        q._pool = None
+        q._pool = pool
         try:
             self.assertIsNone(await q.verify_api_key("any_key_at_all"))
         finally:
