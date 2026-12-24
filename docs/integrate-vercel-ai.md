@@ -81,6 +81,9 @@ for await (const chunk of result.textStream) {
 }
 ```
 
+Runtime policies and approvals are Python-only today, so nothing is blocked or
+gated here. See [Where policies are enforced](policies.md#where-policies-are-enforced).
+
 ## Verification
 
 Run your agent, then open the dashboard at `http://localhost:3000` — the run should appear within ~15 seconds. To trigger a detector signal without a real LLM call:

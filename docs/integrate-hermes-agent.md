@@ -57,6 +57,11 @@ Each `run_conversation()` call becomes one Dunetrace run, keyed on Hermes's own
 
 Dunetrace hooks into [Hermes Agent](https://github.com/nousresearch/hermes-agent)'s plugin system — every LLM call, tool call, and session boundary is captured with no changes to your agent code. Each `run_conversation()` call becomes one Dunetrace run (Hermes's `turn_id` is used as the `run_id`).
 
+**Policies and approvals are not enforced here.** The plugin records Hermes's
+LLM and tool calls without evaluating policies. Neither `stop` nor
+`require_approval` acts on them, and a dry-run policy reports no firings. See
+[Where policies are enforced](policies.md#where-policies-are-enforced).
+
 ## Verification
 
 ```bash

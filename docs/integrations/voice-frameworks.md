@@ -52,7 +52,11 @@ pattern is to grab the run once and reference it from each handler.
 # ── ILLUSTRATIVE — adapt callback names to your framework ──────────────
 from dunetrace import Dunetrace
 
-dt = Dunetrace(api_key="dt_...", api_url="https://your-dunetrace-host")
+dt = Dunetrace(
+    endpoint="https://your-dunetrace-ingest",
+    api_url="https://your-dunetrace-host",
+    api_key="dt_...",
+)
 dt.enable_pack("voice")   # once per org, not per call
 
 def handle_call(session):

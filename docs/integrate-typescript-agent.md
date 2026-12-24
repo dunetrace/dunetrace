@@ -148,19 +148,28 @@ calling key does not itself hold, so an agent key cannot escalate to admin.
 > `key` column and no `key_hash` never authenticates, and the schema migration
 > marks any such row `active = FALSE`.
 
-**The TypeScript SDK reads no configuration from the environment.** Unlike the
-Python SDK, it does not look at `DUNETRACE_API_KEY` or `DUNETRACE_API_URL`
-(the only env vars it reads are `DUNETRACE_QUEUE_PATH` and
-`DUNETRACE_OMIT_LLM_OUTPUT_TEXT`). Read them yourself and pass them in:
+The SDK reads both settings from the environment, so nothing has to be passed in
+code:
 
-```typescript
-const dt = new Dunetrace({
-  endpoint: process.env.DUNETRACE_API_URL ?? "http://localhost:8001",
-  apiKey:   process.env.DUNETRACE_API_KEY,
-});
+```bash
+export DUNETRACE_ENDPOINT=https://your-dunetrace-ingest   # the ingest service (port 8001), not the Customer API
+export DUNETRACE_API_KEY=dt_...
 ```
 
+```typescript
+const dt = new Dunetrace();
+```
+
+There is no default endpoint: with none configured, the constructor throws
+`MissingEndpointError`. Do not add a `?? "http://localhost:8001"` fallback of
+your own, because a production process missing the variable would then send its
+events nowhere without an error.
+
 Always call `await dt.shutdown()` before your process exits — this flushes any buffered events.
+
+**Policies and approvals are Python-only today.** The TypeScript SDK records
+runs and the server detects failures on them, but nothing is blocked or gated in
+process. See [Where policies are enforced](policies.md#where-policies-are-enforced).
 
 ## Auto instrumentation
 
@@ -169,10 +178,10 @@ globally, plus the global `fetch`. Every client instance is then tracked
 **inside a `dt.run()`**, including clients you never touch, such as ones
 constructed inside a library.
 
-> **Outside a `dt.run()` these patches emit nothing**, silently. The call
-> succeeds and no event is recorded. Wrap your entry point in `dt.run()`, or use
-> `dt.trace()`, which opens the run for you.
-
+> **Wrap your entry point in `dt.run()`, or use `dt.trace()`.** An LLM call
+> outside a run still records, in an implicit run whose signals are held in
+> shadow (see [Runs that open themselves](#runs-that-open-themselves)). An
+> outbound `fetch` or a `dt.tool` outside a run records nothing.
 
 ```typescript
 import OpenAI from "openai";

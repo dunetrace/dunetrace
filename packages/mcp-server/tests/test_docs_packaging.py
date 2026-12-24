@@ -7,7 +7,7 @@ plain build shipped three .py files and nothing else — and every doc resource
 answered "(doc not found)" once installed from PyPI. An editable install resolves
 back to the real repo, so it worked perfectly for anyone with a checkout.
 
-Two things are asserted:
+Three things are asserted:
 
 1. `setup.py:BUNDLED_DOCS` lists exactly the files `server.py` asks for. Adding a
    resource without adding it to that list would ship a wheel whose new resource
@@ -15,6 +15,7 @@ Two things are asserted:
 2. `_read_doc` falls back correctly, so the same code path works from a checkout
    (docs read live, local edits visible without a rebuild) and from an installed
    wheel (docs read from the packaged copy).
+3. A package built through an sdist, as a release is, contains every doc.
 
 Run:
     cd packages/mcp-server
@@ -26,7 +27,11 @@ from __future__ import annotations
 import importlib.util
 import pathlib
 import re
+import shutil
+import subprocess
 import sys
+import tarfile
+import types
 
 import pytest
 
@@ -128,13 +133,64 @@ class TestReadDocFallback:
         packaged copy is consulted first and is sufficient on its own."""
         from dunetrace_mcp import server
 
-        packaged = pathlib.Path(server.__file__).parent / "_docs"
-        if not packaged.is_dir():
-            pytest.skip("no packaged _docs in this tree (build hasn't run)")
-
+        (tmp_path / "_docs").mkdir()
+        (tmp_path / "_docs" / "mcp-server.md").write_text("packaged copy", encoding="utf-8")
+        monkeypatch.setattr(server, "resources", types.SimpleNamespace(files=lambda _: tmp_path))
         # Point the repo fallback at nothing; the packaged copy must still answer.
         monkeypatch.setattr(server, "_DOCS", tmp_path / "absent")
-        assert not server._read_doc("mcp-server.md").startswith("(doc not found")
+        assert server._read_doc("mcp-server.md") == "packaged copy"
+
+
+class TestReleaseBuild:
+    """Build the way a release does: checkout -> sdist -> wheel contents.
+
+    Building straight from the checkout always worked, which is how 0.4.8 and
+    0.4.9 reached PyPI with no docs in them.
+    """
+
+    def _setup_py(self, cwd: pathlib.Path, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [sys.executable, "setup.py", "-q", *args], cwd=cwd, capture_output=True, text=True
+        )
+
+    def _checkout(self, tmp_path: pathlib.Path) -> pathlib.Path:
+        """A copy, so the build never writes into the real tree."""
+        pkg = tmp_path / "repo" / "packages" / "mcp-server"
+        shutil.copytree(
+            _PKG_ROOT,
+            pkg,
+            ignore=shutil.ignore_patterns("dist", "build", "_docs", "*.egg-info", "__pycache__"),
+        )
+        shutil.copytree(_REPO_ROOT / "docs", tmp_path / "repo" / "docs")
+        return pkg
+
+    def _unpacked_sdist(self, tmp_path: pathlib.Path) -> pathlib.Path:
+        pkg = self._checkout(tmp_path)
+        built = self._setup_py(pkg, "sdist", "-d", str(tmp_path / "dist"))
+        assert built.returncode == 0, built.stderr
+        assert not (pkg / "dunetrace_mcp" / "_docs").exists(), "build left _docs in the checkout"
+
+        (archive,) = (tmp_path / "dist").glob("*.tar.gz")
+        with tarfile.open(archive) as tar:
+            tar.extractall(tmp_path / "unpacked", filter="data")
+        (root,) = (tmp_path / "unpacked").iterdir()
+        return root
+
+    def test_package_built_from_the_sdist_contains_the_docs(self, tmp_path):
+        root = self._unpacked_sdist(tmp_path)
+        built = self._setup_py(root, "build_py", "--build-lib", str(tmp_path / "lib"))
+        assert built.returncode == 0, built.stderr
+
+        docs = tmp_path / "lib" / "dunetrace_mcp" / "_docs"
+        shipped = {p.relative_to(docs).as_posix() for p in docs.rglob("*.md")}
+        assert shipped == set(_bundled_docs())
+
+    def test_an_sdist_without_the_docs_refuses_to_build(self, tmp_path):
+        root = self._unpacked_sdist(tmp_path)
+        shutil.rmtree(root / "dunetrace_mcp" / "_docs")
+        built = self._setup_py(root, "build_py", "--build-lib", str(tmp_path / "lib"))
+        assert built.returncode != 0
+        assert "lacks bundled docs" in built.stderr
 
 
 class TestWheelContents:
@@ -170,5 +226,5 @@ class TestWheelContents:
         missing = sorted(set(_bundled_docs()) - shipped)
         assert not missing, (
             f"{wheels[-1].name} is missing {missing} — the build hook in setup.py "
-            f"did not run or did not find the repo docs. Rebuild: python -m build --wheel"
+            f"did not run or did not find the repo docs. Rebuild: python -m build"
         )

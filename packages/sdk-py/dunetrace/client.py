@@ -789,6 +789,11 @@ class Dunetrace:
         try:
             try:
                 yield ctx
+            except Exception as exc:
+                stopped = ctx._stopped_by
+                if stopped is None or isinstance(exc, PolicyViolation):
+                    raise
+                raise stopped from exc
             finally:
                 # Before any run.completed/run.errored is emitted, on every exit
                 # path: a streamed call the caller broke out of without draining

@@ -57,12 +57,15 @@ except ImportError:
 
 from dunetrace.context import _current_run, active_run
 from dunetrace.models import agent_version as calc_version
-from dunetrace.policies import PolicyViolation
+from dunetrace.policies import ApprovalDenied, PolicyViolation
 
 if TYPE_CHECKING:
     from dunetrace.client import Dunetrace
 
 logger = logging.getLogger("dunetrace.langchain")
+
+# Exceptions that ARE the feature: every hook re-raises these and swallows the rest.
+_ENFORCEMENT = (PolicyViolation, ApprovalDenied)
 
 
 _STALE_RUN_SECS = 1800  # runs not completed after 30 min are pruned
@@ -117,9 +120,9 @@ class DunetraceCallbackHandler(BaseCallbackHandler):  # type: ignore[misc]
     # LangChain's callback manager logs-and-swallows exceptions raised inside a
     # handler unless raise_error is True (see callbacks/manager.py::handle_event).
     # Our hooks already swallow anything unexpected internally (see _safe_call) —
-    # the only exception ever allowed to escape a hook is PolicyViolation, which
-    # is a deliberate "stop this run" signal from a 'stop' policy and must reach
-    # the caller of agent.invoke()/.stream().
+    # the only exceptions ever allowed to escape a hook are _ENFORCEMENT: a
+    # 'stop' policy's PolicyViolation and a refused approval's ApprovalDenied.
+    # Raising out of on_tool_start is also what keeps the tool from running.
     raise_error = True
 
     # Run this handler in the caller's own context rather than a thread-pool
@@ -273,14 +276,16 @@ class DunetraceCallbackHandler(BaseCallbackHandler):  # type: ignore[misc]
 
         These are the calls that make policies registered via add_policy() take
         effect — RunContext evaluates policies internally after each one and
-        raises PolicyViolation for a 'stop' action. That exception is a
-        deliberate control-flow signal and must propagate. Any other exception
+        raises PolicyViolation for a 'stop' action, and tool_called raises
+        ApprovalDenied when a require_approval gate is not granted. Both are
+        deliberate control-flow signals and must propagate: swallowing
+        ApprovalDenied here ran the tool a human had just denied. Any other exception
         is swallowed (with a warning) so a bug in Dunetrace itself can never
         break the wrapped agent.
         """
         try:
             fn(*args, **kwargs)
-        except PolicyViolation:
+        except _ENFORCEMENT:
             raise
         except Exception as exc:
             logger.warning("Dunetrace: %s failed: %s", getattr(fn, "__name__", fn), exc)
@@ -481,7 +486,7 @@ class DunetraceCallbackHandler(BaseCallbackHandler):  # type: ignore[misc]
                 ctx.model = model
             ctx.llm_start_time = time.time()
             self._safe_call(ctx.dt_ctx.llm_called, model)
-        except PolicyViolation:
+        except _ENFORCEMENT:
             raise
         except Exception as exc:
             logger.warning("Dunetrace: on_llm_start failed: %s", exc)
@@ -499,7 +504,7 @@ class DunetraceCallbackHandler(BaseCallbackHandler):  # type: ignore[misc]
                 ctx.model = model
             ctx.llm_start_time = time.time()
             self._safe_call(ctx.dt_ctx.llm_called, model)
-        except PolicyViolation:
+        except _ENFORCEMENT:
             raise
         except Exception as exc:
             logger.warning("Dunetrace: on_chat_model_start failed: %s", exc)
@@ -551,7 +556,7 @@ class DunetraceCallbackHandler(BaseCallbackHandler):  # type: ignore[misc]
                 prompt_tokens=prompt_tokens or 0,
             )
             self._client.flush()
-        except PolicyViolation:
+        except _ENFORCEMENT:
             raise
         except Exception as exc:
             logger.warning("Dunetrace: on_llm_end failed: %s", exc)
@@ -570,7 +575,7 @@ class DunetraceCallbackHandler(BaseCallbackHandler):  # type: ignore[misc]
                 latency_ms=0,
                 error=str(error),
             )
-        except PolicyViolation:
+        except _ENFORCEMENT:
             raise
         except Exception as exc:
             logger.warning("Dunetrace: on_llm_error failed: %s", exc)
@@ -593,7 +598,7 @@ class DunetraceCallbackHandler(BaseCallbackHandler):  # type: ignore[misc]
             if lc_run_id:
                 ctx.child_steps[lc_run_id] = ctx.step
                 ctx.child_tool_names[lc_run_id] = tool_name
-        except PolicyViolation:
+        except _ENFORCEMENT:
             raise
         except Exception as exc:
             logger.warning("Dunetrace: on_tool_start failed: %s", exc)
@@ -610,7 +615,7 @@ class DunetraceCallbackHandler(BaseCallbackHandler):  # type: ignore[misc]
                 {"input": action.tool_input},
                 _input_wrapper=True,
             )
-        except PolicyViolation:
+        except _ENFORCEMENT:
             raise
         except Exception as exc:
             logger.warning("Dunetrace: on_agent_action failed: %s", exc)
@@ -644,7 +649,7 @@ class DunetraceCallbackHandler(BaseCallbackHandler):  # type: ignore[misc]
                     output_length=len(str(output)),
                 )
             self._client.flush()
-        except PolicyViolation:
+        except _ENFORCEMENT:
             raise
         except Exception as exc:
             logger.warning("Dunetrace: on_tool_end failed: %s", exc)
@@ -665,7 +670,7 @@ class DunetraceCallbackHandler(BaseCallbackHandler):  # type: ignore[misc]
                 error=str(error),
             )
             self._client.flush()
-        except PolicyViolation:
+        except _ENFORCEMENT:
             raise
         except Exception as exc:
             logger.warning("Dunetrace: on_tool_error failed: %s", exc)

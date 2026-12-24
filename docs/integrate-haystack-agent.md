@@ -63,6 +63,11 @@ calling it per request re-registers the tracer on every call.
 
 `DunetraceHaystackTracer` implements Haystack's `Tracer` protocol. Register it once with `enable_tracing()` and every pipeline run afterward is tracked automatically — no changes to pipeline or component code. Generators become LLM events, retrievers become retrieval events, `ToolInvoker`/`ComponentTool` become tool events; components are classified by keywords in their class name (`Generator`, `Retriever`).
 
+**Policies and approvals are not enforced here.** The tracer records tool
+calls after they finish. Neither `stop` nor
+`require_approval` acts on them, and a dry-run policy reports no firings. See
+[Where policies are enforced](policies.md#where-policies-are-enforced).
+
 ## Verification
 
 Run your pipeline once, then check the dashboard at `http://localhost:3000` — the run should appear within ~15 seconds. To confirm a signal fires end-to-end, run a pipeline whose retriever returns 0 results (`RAG_EMPTY_RETRIEVAL`), or call the same component 3+ times in one run (`TOOL_LOOP`).

@@ -63,12 +63,22 @@ dt.add_policy(
 `timeout_s` defaults to 300. Policies can also be created in the dashboard and
 pulled by the SDK automatically — same as any other policy.
 
-The approval calls hit the **Customer API**, so the client needs `api_url` (or
-`DUNETRACE_API_URL`) and an `api_key`:
+The client talks to two services: events go to the **ingest** endpoint and
+approval calls to the **Customer API**. Set both, plus an `api_key`:
 
 ```python
-dt = Dunetrace(api_key="dt_...", api_url="https://your-dunetrace-host")
+dt = Dunetrace(
+    endpoint="http://localhost:8001",   # ingest, or DUNETRACE_ENDPOINT
+    api_url="http://localhost:8002",    # Customer API, or DUNETRACE_API_URL
+    api_key="dt_dev_test",              # local stack; a real key in production
+)
 ```
+
+Leaving out `endpoint` raises `MissingEndpointError` at startup.
+
+Before relying on a gate, check that your framework
+[enforces it](policies.md#where-policies-are-enforced). To see what a gate would
+have blocked first, add `mode="dry_run"` (see [Dry run](policies/dry-run.md)).
 
 ---
 
@@ -101,7 +111,9 @@ run.tool_called("wire_money", {"to": "acct_123", "amount": 5000})  # blocks
 ```
 
 `ApprovalDenied` is raised **before the tool runs**, so a denied action never
-executes. `exc.status` is `"denied"` or `"timeout"`; `exc.note` is what the
+executes. `exc.status` is `"denied"`, `"timeout"`, or `"error"` when the request
+could not be made at all (Customer API unreachable, no `api_key`): nobody
+approved, so the call is blocked. `exc.note` is what the
 deciding human wrote (see [Decision notes](#4-decision-notes) below);
 `exc.decided_by`, `exc.tool_name` and `exc.approval_id` are also available.
 
@@ -114,6 +126,12 @@ deciding human wrote (see [Decision notes](#4-decision-notes) below);
 - **Manual async code** that calls `run.tool_called()` directly (outside
   `@dt.tool`) gets the *sync* gate and will block the event loop. Use `@dt.tool`
   for async agents, or `await run.arequest_approval("tool", args)` explicitly.
+- **LangChain / LangGraph** under `ainvoke()` also gets the sync gate, so a
+  pending approval holds the event loop. Run guarded agents in their own worker
+  if one process serves other requests.
+- **CrewAI** gives a hook no way to raise, so there is no `ApprovalDenied` to
+  catch: the tool is skipped, the model is told it was blocked, and the crew
+  carries on. The human's note is on the `approval.denied` event.
 
 Each invocation is approved independently — approval is a **per-call** gate, not
 once-per-run. Two calls to a guarded tool require two approvals.
@@ -174,7 +192,11 @@ note, feed it into the next planning step, retry — **inside the same run**.
 ```python
 from dunetrace import ApprovalDenied, Dunetrace
 
-dt = Dunetrace(api_key="dt_...", api_url="http://localhost:8002")
+dt = Dunetrace(
+    endpoint="http://localhost:8001",
+    api_url="http://localhost:8002",
+    api_key="dt_dev_test",
+)
 
 @dt.tool("delete_customer")
 def delete_customer(customer_id: str) -> str:

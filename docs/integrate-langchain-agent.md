@@ -15,7 +15,7 @@ emits: [run.started, run.completed, run.errored, llm.called, llm.responded, tool
 verify_cmd: SCENARIO=tool_loop python packages/sdk-py/examples/langchain_agent.py
 -->
 
-> **Looking for `dt.auto_instrument()` instead?** It patches LangChain for you, no callback object needed — but requires wrapping the top-level call in `dt.run(...)`. See [auto-instrumentation.md](./integrations/auto-instrumentation.md).
+> **Looking for `dt.auto_instrument()` instead?** It patches LangChain for you, no callback object needed, and a LangGraph `invoke` / `stream` (including `create_agent`) opens its own run. See [auto-instrumentation.md](./integrations/auto-instrumentation.md).
 
 ## Quick Start
 
@@ -80,20 +80,17 @@ graph inside the request handler, which is still the right place.
 
 ## Known limitations
 
-**`get_current_run()` returns `None` inside a tool on the async path.** Verified
-against langchain-core 1.4.8: it works under `invoke()`, returns `None` under
-`ainvoke()`. Always write `if run:` before using it, or your tool raises
-`AttributeError` and your agent fails. Event capture is unaffected. Full
-explanation under [Accessing the run inside a
-tool](#accessing-the-run-inside-a-tool).
+**`auto_instrument()` opens a run for LangGraph, not for every chain.** A
+LangGraph graph opens its own. For a plain LCEL chain or an `AgentExecutor`,
+wrap the top-level call in `dt.run(...)`, or use the callback handler above.
 
-**The stale sweep can drop one invocation on the async path.** Only after a run
-is abandoned without completing for 30 minutes, and it self-heals on the next
-invocation. See [Concurrent invocations](#concurrent-invocations).
+## Policies and approvals
 
-**`auto_instrument()` never opens its own run for LangChain.** Wrap the
-top-level call in `dt.run(...)`, or use the callback handler shown above, which
-does open one.
+Policies you add with `dt.add_policy()` or in the dashboard are enforced here,
+sync and async. A `stop` raises `PolicyViolation` and a refused approval raises
+`ApprovalDenied` out of `agent.invoke()`, before the tool runs. Conditions see
+the tool's arguments as `args.<name>`. Needs `dunetrace` newer than 0.6.1: see
+[Where policies are enforced](policies.md#where-policies-are-enforced).
 
 ## Verification
 
@@ -152,50 +149,24 @@ Retriever calls are captured automatically — no extra code. `result_count` and
 
 ### Accessing the run inside a tool
 
-> **`get_current_run()` returns `None` inside a tool on the async path.** Verified
-> against langchain-core 1.4.8: it works under `invoke()` and returns `None`
-> under `ainvoke()`. **Always guard with `if run:`.** Without the guard the
-> example below raises `AttributeError: 'NoneType' object has no attribute
-> 'external_signal'` inside your tool, which fails your agent, not just its
-> telemetry.
+`get_current_run()` returns the active run inside a tool, under both `invoke()`
+and `ainvoke()`. Keep the `if run:` guard so the tool also works when it is
+called with no run open:
 
 ```python
 from dunetrace import get_current_run
 
 @tool
 def web_search(query: str) -> str:
-    run = get_current_run()
-    if run and rate_limited():          # `if run` is required, not defensive
+    run = get_current_run()             # None when no run is open
+    if run and rate_limited():
         run.external_signal("rate_limit", source="serpapi")
     return do_search(query)
 ```
 
-Why: LangChain dispatches a synchronous callback handler through
-`run_in_executor(None, copy_context().run, ...)` on the async path, giving every
-callback a fresh context copy. The handler sets the run into a copy that is
-discarded the moment the callback returns, so nothing reaches your tool. The
-sync path calls the handler directly and is unaffected.
-
-Everything else is unaffected. LLM, tool and retrieval events are correlated
-through the handler's own root tracking, not through the context variable, so
-they are captured correctly on both paths.
-
-If you need the run object inside a tool under `ainvoke()`, open an explicit
-`with dt.run(...)` around the top-level call. The handler then attaches to that
-ambient run, and `get_current_run()` resolves in your own context.
-
 ### Concurrent invocations
 
 The handler is thread-safe — one instance can be shared across concurrent `invoke()` calls, each tracked independently by LangChain's own root `run_id`. Stale runs (never completed after 30 minutes) are pruned automatically.
-
-> **On the async path the stale sweep can drop an invocation.** The sweep runs
-> at the start of a new invocation and cleans up runs older than 30 minutes.
-> Cleaning up a run recorded on the async path raises internally, and the
-> exception aborts the invocation that triggered the sweep before it is
-> registered, so that one invocation produces no events at all. It only happens
-> after a run is abandoned without completing (a cancelled task, a hard
-> timeout), and it self-heals: the stale entry is removed before the failure, so
-> the next invocation is fine. Completing or cancelling runs cleanly avoids it.
 
 ### What's captured
 

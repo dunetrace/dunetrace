@@ -309,6 +309,10 @@ class RunContext:
         self.recovery_prompt: str | None = None  # set by inject_recovery_prompt (last-wins)
         self.response_pace: str | None = None  # set by slow_response_pace action (last-wins)
         self._triggered_policies: set = set()  # policy keys fired in this run
+        # Set by an integration whose framework swallows a hook's exceptions
+        # (CrewAI): the stop that could not be raised where it fired. dt.run()
+        # raises it in place of whatever error the framework ends the run with.
+        self._stopped_by: Optional[PolicyViolation] = None
 
         # Detector result cache — signal-trigger policies reuse this within a step
         # so detectors don't run twice for (llm_called, llm_responded) at the same step.
@@ -590,7 +594,15 @@ class RunContext:
         # it doesn't block the event loop — see client.py. Sync callers (manual
         # dt.run() code, the sync @dt.tool wrapper) get the blocking gate here.
         if _enforce_approval:
-            self._enforce_tool_approval_sync(tool_name, args)
+            match_args: Any = args
+            if _input_wrapper and isinstance(args, dict) and isinstance(args.get("input"), dict):
+                # LangChain nests the real arguments under "input", so a policy
+                # written as args.amount (the form every other path uses, and
+                # the one the docs show) matched nothing and silently never
+                # gated. Expose both; the wrapper key wins a name clash so an
+                # existing args.input policy keeps its meaning.
+                match_args = {**args["input"], **args}
+            self._enforce_tool_approval_sync(tool_name, args, match_args=match_args)
 
     def tool_responded(
         self,
@@ -1304,19 +1316,49 @@ class RunContext:
         )
         self._client._emit(event)
 
-    def _enforce_tool_approval_sync(self, tool_name: str, args: Any) -> None:
-        policy = self._matched_approval_policy(tool_name, args)
+    def _enforce_tool_approval_sync(
+        self, tool_name: str, args: Any, *, match_args: Any = None
+    ) -> None:
+        """Gate one tool call. ``match_args`` is what ``condition.match`` sees
+        when it differs from the ``args`` shown to the approver."""
+        policy = self._matched_approval_policy(
+            tool_name, args if match_args is None else match_args
+        )
         if policy is None:
             return
         params = policy.action.get("params") or {}
-        self.request_approval(tool_name, args, timeout_s=params.get("timeout_s", 300))
+        try:
+            self.request_approval(tool_name, args, timeout_s=params.get("timeout_s", 300))
+        except ApprovalDenied:
+            raise
+        except Exception as exc:
+            raise self._approval_unavailable(tool_name, exc) from exc
+
+    @staticmethod
+    def _approval_unavailable(tool_name: str, exc: Exception) -> ApprovalDenied:
+        """The gate matched but the request could not be made: API down, no key,
+        a 5xx. Nobody approved, so it is a denial. The raw error used to escape
+        instead, which ``except ApprovalDenied`` does not catch and which a
+        framework integration logs and drops, letting the tool run."""
+        return ApprovalDenied(
+            tool_name,
+            "error",
+            0,
+            f"Approval for tool '{tool_name}' could not be requested, so the call is "
+            f"blocked ({type(exc).__name__}: {exc})",
+        )
 
     async def _enforce_tool_approval_async(self, tool_name: str, args: Any) -> None:
         policy = self._matched_approval_policy(tool_name, args)
         if policy is None:
             return
         params = policy.action.get("params") or {}
-        await self.arequest_approval(tool_name, args, timeout_s=params.get("timeout_s", 300))
+        try:
+            await self.arequest_approval(tool_name, args, timeout_s=params.get("timeout_s", 300))
+        except ApprovalDenied:
+            raise
+        except Exception as exc:
+            raise self._approval_unavailable(tool_name, exc) from exc
 
     def _warn_unread_advisory(self) -> None:
         """audit Finding 25: at run end, warn if an inject_prompt policy fired but

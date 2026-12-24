@@ -75,6 +75,19 @@ point and can open its own run. See
 
 `install()` is idempotent and affects every CrewAI agent in the process, not just the current crew — call `uninstall()` when done if you need to scope it.
 
+## Policies and approvals
+
+Both are enforced through CrewAI's before-hooks. A denied approval skips the
+tool, tells the model it was blocked, and lets the crew carry on. A `stop`
+policy blocks every later tool and LLM call, and `PolicyViolation` is raised out
+of the `dt.run()` block. Needs `dunetrace` newer than 0.6.1: see
+[Where policies are enforced](policies.md#where-policies-are-enforced).
+
+> **CrewAI 1.9.2 to 1.15.2: use a newer version if your model calls tools
+> natively.** In those releases any after-LLM hook, this one included, makes
+> CrewAI treat a native tool call as the final answer, so tools never run.
+> Fixed upstream (crewAI #6529); 1.15.5 and later have the fix.
+
 ## Verification
 
 ```bash

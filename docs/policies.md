@@ -26,6 +26,39 @@ Policy checks are synchronous and O(1) — running totals for `error_count` and 
 > walks the whole loop: write it, watch it in [dry run](policies/dry-run.md),
 > read what it would have done, arm it.
 
+## Where policies are enforced
+
+Policies run inside the Python SDK, on events that pass through a run object.
+An integration that only records events after the fact cannot enforce anything,
+and a dry-run policy there reports no firings either. **Zero firings in dry run
+is only evidence if your framework is covered below.**
+
+| How the agent is instrumented | `stop` and other actions | `require_approval` |
+|---|---|---|
+| `@dt.tool`, or `run.tool_called()` before the tool | yes | yes |
+| LangChain / LangGraph | yes | yes |
+| CrewAI | yes | yes; the tool is skipped and the crew carries on |
+| AutoGen | yes, on LLM calls; surfaces as AutoGen's `RuntimeError` | only tools wrapped in `@dt.tool` |
+| OpenAI Agents SDK | only on `@dt.tool` functions | only tools wrapped in `@dt.tool` |
+| smolagents step callback | only after the step has run | no, the tool has already run; wrap it in `@dt.tool` |
+| Hermes, Haystack | no | no |
+| OpenTelemetry ingestion | no | no |
+| TypeScript SDK | no | no |
+
+With the OpenAI Agents SDK, a function wrapped in both `function_tool` and
+`@dt.tool` is recorded twice, once by each, so its tool-call counts double.
+Wrap only the tools you need to gate.
+
+[Implicit runs](integrations/auto-instrumentation.md#runs-that-open-themselves)
+are record-only everywhere: open a real run around anything you want guarded.
+
+> **Upgrade past `dunetrace` 0.6.1 before enforcing on LangChain or CrewAI.** Up
+> to 0.6.1, a **denied** approval did not stop the tool in either one, and a
+> `stop` policy did not stop a CrewAI run. On LangChain, `args.*` conditions
+> also only matched as `args.input.*`; both forms work now.
+
+---
+
 ## Structural signals only
 
 The `trigger="signal"` condition (see [Condition reference](#condition-reference)

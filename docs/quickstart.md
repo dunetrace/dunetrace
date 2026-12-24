@@ -208,8 +208,9 @@ calling key does not hold, so an agent key cannot escalate.
 > hash. A row written with a plaintext `key` and no `key_hash` never
 > authenticates.
 
-The Python SDK reads `DUNETRACE_API_KEY` and `DUNETRACE_API_URL` from the
-environment. The TypeScript SDK reads neither, so pass them to the constructor.
+Both SDKs read `DUNETRACE_ENDPOINT` (the ingest URL, port 8001) and
+`DUNETRACE_API_KEY` from the environment. The Python SDK also reads
+`DUNETRACE_API_URL` (the Customer API, port 8002), which approvals need.
 
 ---
 

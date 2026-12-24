@@ -15,11 +15,13 @@ Everything else is declared in pyproject.toml; this file exists only for the hoo
 
 from __future__ import annotations
 
+import contextlib
 import pathlib
 import shutil
 
 from setuptools import setup
 from setuptools.command.build_py import build_py
+from setuptools.command.sdist import sdist
 
 # Keep in sync with the _read_doc(...) calls in dunetrace_mcp/server.py.
 # test_docs_packaging.py asserts these two lists match, so adding a resource
@@ -50,43 +52,62 @@ _REPO_DOCS = _HERE.parents[1] / "docs"
 _DEST = _HERE / "dunetrace_mcp" / "_docs"
 
 
-class BuildPyWithDocs(build_py):
-    """Copy the served docs into the package tree before the normal build."""
+@contextlib.contextmanager
+def _docs_in_package():
+    """Have the served docs inside the package tree for the length of a build.
 
-    def run(self) -> None:
-        _copy_docs()
-        super().run()
+    In a checkout they are copied in and removed again afterwards. A leftover copy
+    would shadow the live docs in an editable install, and would hide a build that
+    had stopped bundling them.
 
-
-def _copy_docs() -> None:
-    if not _REPO_DOCS.is_dir():
-        # Building from an sdist that didn't carry the repo layout. Warn loudly:
-        # the wheel is still usable, but its doc resources will be empty.
-        print(
-            f"WARNING: {_REPO_DOCS} not found — building without bundled docs. "
-            "The dunetrace://docs/* resources will be unavailable in this wheel.",
-        )
+    In an unpacked sdist (it has a PKG-INFO, a checkout does not) they are already
+    there, and there is no repo to copy from.
+    """
+    if (_HERE / "PKG-INFO").is_file():
+        missing = [name for name in BUNDLED_DOCS if not (_DEST / name).is_file()]
+        if missing:
+            raise SystemExit(f"Cannot build: this sdist lacks bundled docs: {', '.join(missing)}.")
+        yield
         return
 
-    _DEST.mkdir(parents=True, exist_ok=True)
-    missing = []
-    for name in BUNDLED_DOCS:
-        src = _REPO_DOCS / name
-        if not src.is_file():
-            missing.append(name)
-            continue
-        # A name may carry a subdirectory (integrations/...). Mirror it rather
-        # than flattening, so _read_doc can use one repo-relative path for both
-        # the wheel and the checkout.
-        dest = _DEST / name
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dest)
-
+    missing = [name for name in BUNDLED_DOCS if not (_REPO_DOCS / name).is_file()]
     if missing:
         raise SystemExit(
             f"Cannot build: BUNDLED_DOCS lists files that don't exist in "
             f"{_REPO_DOCS}: {', '.join(missing)}. Fix the list in setup.py."
         )
 
+    shutil.rmtree(_DEST, ignore_errors=True)
+    try:
+        for name in BUNDLED_DOCS:
+            # A name may carry a subdirectory (integrations/...). Mirror it rather
+            # than flattening, so _read_doc can use one repo-relative path for both
+            # the wheel and the checkout.
+            dest = _DEST / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(_REPO_DOCS / name, dest)
+        yield
+    finally:
+        shutil.rmtree(_DEST, ignore_errors=True)
 
-setup(cmdclass={"build_py": BuildPyWithDocs})
+
+class BuildPyWithDocs(build_py):
+    def run(self) -> None:
+        # An editable install reads the repo's docs live; see _read_doc.
+        if getattr(self, "editable_mode", False):
+            super().run()
+            return
+        with _docs_in_package():
+            super().run()
+
+
+class SdistWithDocs(sdist):
+    """`python -m build` builds the wheel FROM the sdist, so the docs have to be in
+    it too. Hooking build_py alone shipped 0.4.8 and 0.4.9 without any docs."""
+
+    def run(self) -> None:
+        with _docs_in_package():
+            super().run()
+
+
+setup(cmdclass={"build_py": BuildPyWithDocs, "sdist": SdistWithDocs})

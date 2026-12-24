@@ -597,7 +597,8 @@ class ApprovalDenied(RuntimeError):
     fail-closed: no human decided in time, so the guarded tool is blocked).
 
     Attributes:
-      status      the terminal approval status: "denied" | "timeout"
+      status      the terminal approval status: "denied" | "timeout", or "error"
+                  when the request itself could not be made (approval_id is 0)
       note        what the deciding human wrote, or None. None on a timeout by
                   construction — nobody decided, so nobody wrote anything.
       decided_by  who decided, when the deciding surface attributed it.
@@ -626,7 +627,7 @@ class ApprovalDenied(RuntimeError):
         decided_by: Optional[str] = None,
     ) -> None:
         self.tool_name = tool_name
-        self.status = status  # "denied" | "timeout"
+        self.status = status  # "denied" | "timeout" | "error"
         self.approval_id = approval_id
         self.note = note
         self.decided_by = decided_by
