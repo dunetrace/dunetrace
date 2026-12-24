@@ -14,11 +14,13 @@ failed) when that extra isn't installed — install with
 
 from __future__ import annotations
 
+import asyncio
 import unittest
+from unittest.mock import MagicMock
 
 from dunetrace.integrations.langchain import DunetraceCallbackHandler
 from dunetrace.models import EventType
-from dunetrace.policies import Policy, PolicyEngine, PolicyViolation
+from dunetrace.policies import ApprovalDenied, Policy, PolicyEngine, PolicyViolation
 
 try:
     from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
@@ -124,6 +126,58 @@ class TestPolicyStopsRealAgentRun(unittest.TestCase):
             agent.invoke({"messages": [("human", "go")]}, config={"callbacks": [handler]})
 
         self.assertEqual(self.call_count, 3)
+
+    def _approval_handler(self, match=None):
+        condition = {"trigger": "before_tool_call", "operator": "eq", "value": "counting_tool"}
+        if match:
+            condition["match"] = match
+        handler, client = _make_handler(
+            policies=[
+                Policy(
+                    name="gate",
+                    condition=condition,
+                    action={"type": "require_approval", "params": {"timeout_s": 1}},
+                )
+            ]
+        )
+        client._create_approval_request = MagicMock(return_value={"id": 1})
+        client._get_approval = MagicMock(return_value={"status": "denied"})
+        return handler, client
+
+    def _invoke(self, handler, use_async):
+        payload = {"messages": [("human", "go")]}
+        config = {"callbacks": [handler]}
+        agent = self._build_agent(n_tool_calls=1)
+        if use_async:
+            return asyncio.run(agent.ainvoke(payload, config=config))
+        return agent.invoke(payload, config=config)
+
+    def test_denied_approval_keeps_the_tool_from_running(self):
+        """ApprovalDenied was logged and dropped by the handler, so the tool a
+        human had just denied ran anyway."""
+        for use_async in (False, True):
+            with self.subTest(use_async=use_async):
+                handler, _ = self._approval_handler()
+                with self.assertRaises(ApprovalDenied):
+                    self._invoke(handler, use_async)
+                self.assertEqual(self.call_count, 0)
+
+    def test_unreachable_approval_api_keeps_the_tool_from_running(self):
+        handler, client = self._approval_handler()
+        client._create_approval_request.side_effect = OSError("connection refused")
+        with self.assertRaises(ApprovalDenied) as ctx:
+            self._invoke(handler, False)
+        self.assertEqual(ctx.exception.status, "error")
+        self.assertEqual(self.call_count, 0)
+
+    def test_args_condition_sees_the_tools_own_arguments(self):
+        """args.x, not only args.input.x: the documented form never matched."""
+        handler, _ = self._approval_handler(match={"args.x": {"eq": "0"}})
+        with self.assertRaises(ApprovalDenied):
+            self._invoke(handler, False)
+        handler, _ = self._approval_handler(match={"args.x": {"eq": "other"}})
+        self._invoke(handler, False)
+        self.assertEqual(self.call_count, 1)
 
     def test_no_stop_policy_lets_all_tool_calls_run(self):
         """Regression: without a stop policy, behavior is unchanged."""

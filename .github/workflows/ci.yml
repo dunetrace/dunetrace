@@ -241,7 +241,9 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: pip install -e "packages/mcp-server" pytest pytest-timeout mypy
+      # setuptools: test_docs_packaging.py builds the package, and Python 3.12
+      # no longer ships it.
+      - run: pip install -e "packages/mcp-server" pytest pytest-timeout mypy "setuptools>=68"
       - run: python -m pytest packages/mcp-server/tests/ -v --timeout=120
       - run: python -m mypy packages/mcp-server/dunetrace_mcp/ --ignore-missing-imports --no-error-summary
 

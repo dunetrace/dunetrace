@@ -326,7 +326,11 @@ reason: `did not fire: args.amount gt 10000 — actual 500`.
 **2. Dashboard endpoint.** Enable reporting on the client:
 
 ```python
-dt = Dunetrace(api_key="dt_live_...", policy_evaluation_reporting=True)
+dt = Dunetrace(
+    endpoint="https://your-dunetrace-ingest",
+    api_key="dt_live_...",
+    policy_evaluation_reporting=True,
+)
 # or set DUNETRACE_POLICY_EVAL_REPORTING=1
 ```
 

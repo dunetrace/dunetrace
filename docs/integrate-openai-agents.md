@@ -61,6 +61,26 @@ The Agents SDK has a built-in tracing interface — Dunetrace plugs into it as a
 
 **One processor per process** — the trace provider is process-global, so a second `add_dunetrace_processor` call (e.g. for a different `agent_id`) is refused (with a logged warning) rather than double-emitting every run. Use one processor per process.
 
+## Policies and approvals
+
+The trace processor only records, so a policy never acts on a tool the SDK runs
+by itself. To gate one, wrap it in `@dt.tool` under `function_tool`:
+
+```python
+from agents import function_tool
+
+@function_tool
+@dt.tool
+def refund_customer(customer_id: str, amount: float) -> str:
+    """Refund a customer."""
+    return payments.refund(customer_id, amount)
+```
+
+A denied call never runs, and the Agents SDK reports the refusal to the model as
+a tool error. The call is recorded twice (once by each layer), so wrap only the
+tools you need to gate. See
+[Where policies are enforced](policies.md#where-policies-are-enforced).
+
 ## Verification
 
 ```bash

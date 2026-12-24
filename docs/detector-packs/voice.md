@@ -23,7 +23,11 @@ per-detector toggles.
 ```python
 from dunetrace import Dunetrace
 
-dt = Dunetrace(api_key="dt_live_...", api_url="https://your-dunetrace-host")
+dt = Dunetrace(
+    endpoint="https://your-dunetrace-ingest",
+    api_url="https://your-dunetrace-host",
+    api_key="dt_live_...",
+)
 dt.enable_pack("voice")
 print(dt.enabled_packs())   # ["voice"]
 # dt.disable_pack("voice")  # turn it back off
