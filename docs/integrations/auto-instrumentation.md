@@ -11,8 +11,8 @@ from dunetrace import Dunetrace
 dt = Dunetrace(endpoint="http://localhost:8001")   # or set DUNETRACE_ENDPOINT
 dt.init(agent_id="my-agent")   # patches every installed supported framework
 
-# Patching alone emits nothing. The patches attach to an OPEN run, so the
-# top-level call has to be wrapped:
+# Wrap the top-level call for an exact run. A model call outside any run still
+# records, in an implicit run whose signals are held in shadow:
 with dt.run("my-agent", user_input=question):
     answer = my_agent(question)
 ```
@@ -30,7 +30,8 @@ with dt.run("my-agent", user_input=question):
 > or a framework entry point listed below.
 
 Supported frameworks: `openai`, `anthropic`, `mistral`, `botocore` (AWS
-Bedrock), `httpx`, `requests`, `langchain` (covers LangGraph), `crewai`. Pass `frameworks=[...]` to either call
+Bedrock), `httpx`, `requests`, `langchain`,
+`langgraph` (the run around a graph `invoke`/`stream`), `crewai`. Pass `frameworks=[...]` to either call
 to patch a subset. Patching is idempotent and permanent for the life of the
 process — calling it twice, or from multiple places, is safe and cheap.
 

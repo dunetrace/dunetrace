@@ -303,6 +303,109 @@ class TestCrewCallbackToolHooks(unittest.TestCase):
         self.assertEqual(tool_names, {"tool_a", "tool_b"})
 
 
+def _approval_policy(mode="enforcing"):
+    from dunetrace.policies import Policy
+
+    return Policy(
+        name="gate",
+        condition={"trigger": "before_tool_call", "operator": "eq", "value": "wire_money"},
+        action={"type": "require_approval", "params": {"timeout_s": 1}},
+        mode=mode,
+    )
+
+
+class TestPolicyEnforcement(unittest.TestCase):
+    """CrewAI swallows whatever a hook raises and then runs the tool, so a
+    refusal has to be a ``False`` return. These hooks used to raise, and a
+    tool call a human had denied went ahead."""
+
+    def setUp(self):
+        self.dt, self.emitted = _make_dt()
+        self.dt._create_approval_request = MagicMock(return_value={"id": 1})
+        self.dt._get_approval = MagicMock(return_value={"status": "denied"})
+        self.cb = DunetraceCrewCallback(self.dt, agent_id="test-crew")
+        self.ctx = ToolCallHookContext(tool_name="wire_money", tool_input={"amount": 5000})
+
+    def _types(self):
+        return [e.event_type for e in self.emitted]
+
+    def _add_stop(self, trigger="tool_call_count"):
+        from dunetrace.policies import Policy
+
+        self.dt._policy_engine.add(
+            Policy(
+                name="cap",
+                condition={"trigger": trigger, "operator": "gte", "value": 1},
+                action={"type": "stop"},
+            )
+        )
+
+    def test_denied_approval_blocks_the_tool(self):
+        self.dt._policy_engine.add(_approval_policy())
+        with self.dt.run("test-crew"):
+            self.assertIs(self.cb._before_tool(self.ctx), False)
+        self.assertIn(EventType.APPROVAL_DENIED, self._types())
+
+    def test_granted_approval_lets_the_tool_run(self):
+        self.dt._policy_engine.add(_approval_policy())
+        self.dt._get_approval.return_value = {"status": "granted"}
+        with self.dt.run("test-crew"):
+            self.assertIsNone(self.cb._before_tool(self.ctx))
+
+    def test_unreachable_approval_api_blocks_the_tool(self):
+        self.dt._policy_engine.add(_approval_policy())
+        self.dt._create_approval_request.side_effect = OSError("connection refused")
+        with self.dt.run("test-crew"):
+            self.assertIs(self.cb._before_tool(self.ctx), False)
+
+    def test_dry_run_approval_does_not_block(self):
+        self.dt._policy_engine.add(_approval_policy(mode="dry_run"))
+        with self.dt.run("test-crew"):
+            self.assertIsNone(self.cb._before_tool(self.ctx))
+        self.dt._create_approval_request.assert_not_called()
+
+    def test_refused_call_is_not_reported_as_a_response(self):
+        """CrewAI's native executor runs the after-hook for a blocked call."""
+        self.dt._policy_engine.add(_approval_policy())
+        blocked = ToolCallHookContext(tool_name="wire_money", tool_result="blocked by hook")
+        with self.dt.run("test-crew"):
+            self.cb._before_tool(self.ctx)
+            self.cb._after_tool(blocked)
+            self.assertNotIn(EventType.TOOL_RESPONDED, self._types())
+            # A later, approved call to the same tool still reports.
+            self.dt._get_approval.return_value = {"status": "granted"}
+            self.cb._before_tool(self.ctx)
+            self.cb._after_tool(ToolCallHookContext(tool_name="wire_money", tool_result="ok"))
+        self.assertEqual(self._types().count(EventType.TOOL_RESPONDED), 1)
+
+    def test_stop_blocks_this_call_and_every_later_one(self):
+        from dunetrace.policies import PolicyViolation
+
+        self._add_stop()
+        with self.assertRaises(PolicyViolation):
+            with self.dt.run("test-crew"):
+                self.assertIs(self.cb._before_tool(self.ctx), False)
+                self.assertIs(self.cb._before_tool(self.ctx), False)
+                self.assertIs(self.cb._before_llm(LLMCallHookContext()), False)
+                # What CrewAI raises out of kickoff() for a blocked LLM call.
+                raise ValueError("LLM call blocked by before_llm_call hook")
+        errored = [e for e in self.emitted if e.event_type == EventType.RUN_ERRORED]
+        self.assertEqual(errored[0].payload["exit_reason"], "policy_violation")
+
+    def test_stop_firing_on_a_tool_response_blocks_the_next_llm_call(self):
+        self._add_stop(trigger="error_count")
+        with self.dt.run("test-crew"):
+            self.assertIsNone(self.cb._before_tool(self.ctx))
+            self.cb._after_tool(ToolCallHookContext(tool_name="wire_money", tool_result=None))
+            self.assertIs(self.cb._before_llm(LLMCallHookContext()), False)
+
+    def test_an_unrelated_error_is_not_replaced(self):
+        with self.assertRaises(KeyError):
+            with self.dt.run("test-crew"):
+                self.cb._before_tool(self.ctx)
+                raise KeyError("caller bug")
+
+
 class TestCrewCallbackInstallUninstall(unittest.TestCase):
     def test_install_registers_hooks(self):
         import crewai.hooks as ch

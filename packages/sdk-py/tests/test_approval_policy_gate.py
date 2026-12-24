@@ -130,6 +130,20 @@ class TestSyncGate(unittest.TestCase):
                 run.tool_called("wire_money")
         c.shutdown(timeout=2)
 
+    def test_a_request_that_cannot_be_made_is_a_denial(self):
+        """API down, no key, a 5xx: nobody approved, so the gate stays closed,
+        and with the exception callers are told to catch."""
+        c = _make_client()
+        c.add_policy(**_approve_policy("wire_money"))
+        c._create_approval_request = MagicMock(side_effect=OSError("connection refused"))
+        with c.run("agent") as run:
+            with self.assertRaises(ApprovalDenied) as ctx:
+                run.tool_called("wire_money")
+        c.shutdown(timeout=2)
+        self.assertEqual(ctx.exception.status, "error")
+        self.assertIn("connection refused", str(ctx.exception))
+        self.assertIsInstance(ctx.exception.__cause__, OSError)
+
     def test_gated_per_call_not_once_per_run(self):
         c = _make_client()
         c.add_policy(**_approve_policy("wire_money"))
@@ -184,6 +198,26 @@ class TestAsyncDecoratorGate(unittest.TestCase):
         with self.assertRaises(ApprovalDenied):
             asyncio.run(go())
         c.shutdown(timeout=2)
+        self.assertFalse(ran["v"])
+
+    def test_async_request_that_cannot_be_made_is_a_denial(self):
+        c = _make_client()
+        c.add_policy(**_approve_policy("charge_card"))
+        c._create_approval_request = MagicMock(side_effect=OSError("connection refused"))
+        ran = {"v": False}
+
+        @c.tool("charge_card")
+        async def charge_card(amount):
+            ran["v"] = True
+
+        async def go():
+            with c.run("agent"):
+                await charge_card(100)
+
+        with self.assertRaises(ApprovalDenied) as ctx:
+            asyncio.run(go())
+        c.shutdown(timeout=2)
+        self.assertEqual(ctx.exception.status, "error")
         self.assertFalse(ran["v"])
 
     def test_async_granted_tool_runs(self):

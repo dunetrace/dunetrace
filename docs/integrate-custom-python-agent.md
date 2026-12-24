@@ -174,7 +174,7 @@ interpreter shutdown (seconds, default `2`), or to `0` to disable it entirely.
 ## Auto instrumentation
 
 `dt.auto_instrument()` patches `openai`, `anthropic`, `mistral`, `botocore`
-(AWS Bedrock), `httpx`, `requests`, `langchain` (covers LangGraph) and `crewai`,
+(AWS Bedrock), `httpx`, `requests`, `langchain`, `langgraph` and `crewai`,
 so every LLM/HTTP call **inside an open run** is tracked with no manual event
 calls.
 
