@@ -38,6 +38,7 @@
  */
 
 import { getCurrentRun, httpInstrumentationSuppressed, httpSuppression, resolveRun } from "./context.js";
+import type { DunetraceRun } from "./run.js";
 import { safeEmit as _safeEmit } from "./util.js";
 
 /** Marks a function as already instrumented, so re-patching is a no-op. */
@@ -94,6 +95,12 @@ function safeEmit(emit: () => void): void {
   _safeEmit(emit, "auto-instrumentation");
 }
 
+/** safeEmit where nothing useful can catch a stop: the run keeps it, and its
+ *  next call raises it. */
+function safeEmitDeferred(run: DunetraceRun, emit: () => void): void {
+  safeEmit(() => run._deferStop(emit));
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
@@ -113,7 +120,7 @@ function str(value: unknown): string | undefined {
 function emitOpenAIResponse(model: string, resp: unknown, startedAt: number): void {
   const run = getCurrentRun();
   if (!run) return;
-  safeEmit(() => {
+  safeEmitDeferred(run, () => {
     const body = isRecord(resp) ? resp : {};
     const usage = isRecord(body["usage"]) ? body["usage"] : {};
     const choices = Array.isArray(body["choices"]) ? body["choices"] : [];
@@ -133,7 +140,7 @@ function emitOpenAIResponse(model: string, resp: unknown, startedAt: number): vo
 function emitAnthropicResponse(model: string, resp: unknown, startedAt: number): void {
   const run = getCurrentRun();
   if (!run) return;
-  safeEmit(() => {
+  safeEmitDeferred(run, () => {
     const body = isRecord(resp) ? resp : {};
     const usage = isRecord(body["usage"]) ? body["usage"] : {};
     const content = Array.isArray(body["content"]) ? body["content"] : [];
@@ -158,7 +165,7 @@ function emitAnthropicResponse(model: string, resp: unknown, startedAt: number):
 function emitMistralResponse(model: string, resp: unknown, startedAt: number): void {
   const run = getCurrentRun();
   if (!run) return;
-  safeEmit(() => {
+  safeEmitDeferred(run, () => {
     const body = isRecord(resp) ? resp : {};
     const usage = isRecord(body["usage"]) ? body["usage"] : {};
     const choices = Array.isArray(body["choices"]) ? body["choices"] : [];
@@ -480,6 +487,11 @@ function instrumentCreate(
     // With no client, or implicit runs off, this is null and the call is
     // simply forwarded, as before.
     const resolved = resolveRun(openedBy);
+    try {
+      resolved?._throwIfStopped(); // no further calls once a stop policy fired
+    } catch (stop) {
+      return Promise.reject(stop);
+    }
 
     // The SDK issues its request through fetch; suppress HTTP instrumentation for
     // the duration so one LLM call doesn't also register as a tool call.
@@ -519,7 +531,7 @@ function instrumentCreate(
       safeEmit(() => { callId = run.llmCalled(model, 0); });
 
       return observeStream(resp, collectorFor(), (result) => {
-        safeEmit(() => {
+        safeEmitDeferred(run, () => {
           run.llmResponded({
             completionTokens: result.completionTokens,
             latencyMs: Date.now() - startedAt,
@@ -893,13 +905,13 @@ function instrumentFetch(originalFetch: typeof fetch): typeof fetch {
 
     const tool = httpToolName(url);
     const startedAt = Date.now();
-    // Not inside safeEmit's swallow: a policy on this tool call must still be
-    // able to stop the request before it goes out.
-    safeEmit(() => { run.toolCalled(tool, { url }); });
+    // Before the request goes out, so a policy can still stop it.
+    safeEmit(() => { run._recordToolCall(tool, { url }); });
+    await run._awaitApproval(tool, { url });
 
     try {
       const resp = await originalFetch.call(globalThis, input, init);
-      safeEmit(() => {
+      safeEmitDeferred(run, () => {
         const status = resp.status;
         const ok = status >= 200 && status < 400;
         const length = Number(resp.headers.get("content-length") ?? 0) || 0;
@@ -913,7 +925,7 @@ function instrumentFetch(originalFetch: typeof fetch): typeof fetch {
       });
       return resp;
     } catch (err) {
-      safeEmit(() => {
+      safeEmitDeferred(run, () => {
         run.toolResponded(
           tool,
           false,

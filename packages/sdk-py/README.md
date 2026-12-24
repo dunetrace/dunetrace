@@ -97,7 +97,7 @@ rules, in order, are in
 
 ## What it detects
 
-37 detectors run on every completed run — no configuration, no LLM. A few of the main ones:
+38 detectors run on every completed run — no configuration, no LLM. A few of the main ones:
 
 | Detector                  | What it catches                                            | Severity    |
 | ------------------------- | ---------------------------------------------------------- | ----------- |
@@ -108,7 +108,7 @@ rules, in order, are in
 | `PREMATURE_TERMINATION`   | Agent claims success right after a tool call it made actually failed | HIGH/CRITICAL |
 | `RUNAWAY_ITERATION`       | Step or cost ceiling crossed with no completion signal      | HIGH/CRITICAL |
 
-→ [docs/detectors.md](../../docs/detectors.md) for the full list of 37 detectors
+→ [docs/detectors.md](../../docs/detectors.md) for the full list of 38 detectors
 
 
 ## Output modes

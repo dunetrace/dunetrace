@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import json
 import os
 import time
 import uuid
@@ -138,6 +139,35 @@ def _serialize_args(
     if args is None:
         return "{}", False, 2
     return cap_text(args, max_chars)
+
+
+def _args_fields(args_repr: str, truncated: bool, length: int) -> Dict[str, Any]:
+    """The args part of a tool.called payload."""
+    fields: Dict[str, Any] = {"args": args_repr}
+    if truncated:
+        fields["args_truncated"] = True
+        fields["args_original_length"] = length
+        # Same number under the key the shared run_builder already reads
+        # for the OTLP path (ToolCall.args_length), so server-side
+        # OVERSIZED_TOOL_ARGUMENTS keeps working on SDK runs without a
+        # builder change. Only present when truncated, like the markers.
+        fields["args_length"] = length
+    return fields
+
+
+def tool_args_fields(client: Any, args: Any) -> Dict[str, Any]:
+    """What ``run.tool_called`` would send for ``args``: redacted, JSON, capped.
+    For integrations that ship tool.called themselves. A string holding a JSON
+    object is redacted as that object, not passed through as text."""
+    if isinstance(args, str):
+        try:
+            parsed = json.loads(args)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, (dict, list)):
+            args = parsed
+    max_chars, hook, denylist = _read_redaction_settings(client)
+    return _args_fields(*_serialize_args(hook, denylist, args, max_chars))
 
 
 _INF = float("inf")
@@ -313,6 +343,15 @@ class RunContext:
         # (CrewAI): the stop that could not be raised where it fired. dt.run()
         # raises it in place of whatever error the framework ends the run with.
         self._stopped_by: Optional[PolicyViolation] = None
+        # Set by an integration that reports tool calls itself (OpenAI Agents):
+        # returns True when the tool call being made right now is one it has
+        # already reported. The call still counts here and still meets every
+        # policy; only the duplicate event is not sent.
+        self._already_reported: Optional[Callable[[], bool]] = None
+        # Same idea for an integration that ships whole event types itself
+        # (Hermes): those are recorded and policy-checked here, never sent.
+        self._reported_types: frozenset = frozenset()
+        self._reported_calls: set = set()  # id() of the ToolCalls that applied to
 
         # Detector result cache — signal-trigger policies reuse this within a step
         # so detectors don't run twice for (llm_called, llm_responded) at the same step.
@@ -354,6 +393,13 @@ class RunContext:
                 register(self)
             except Exception:  # pragma: no cover - defensive
                 logger.debug("Dunetrace: run context registration failed", exc_info=True)
+
+        # Here rather than in dt.run(), so a run an integration builds for itself
+        # is governed by the dashboard's policies as well. getattr: a RunContext
+        # must also work on a duck-typed client.
+        refresh = getattr(client, "_refresh_remote_config", None)
+        if callable(refresh):
+            refresh(agent_id, agent_version)
 
     # ── Content caps ─────────────────────────────────────────────────────────
 
@@ -577,16 +623,14 @@ class RunContext:
                 args_length=args_len if args_truncated else None,
             )
         )
-        payload: Dict[str, Any] = {"tool_name": tool_name, "args": args_repr}
-        if args_truncated:
-            payload["args_truncated"] = True
-            payload["args_original_length"] = args_len
-            # Same number under the key the shared run_builder already reads
-            # for the OTLP path (ToolCall.args_length), so server-side
-            # OVERSIZED_TOOL_ARGUMENTS keeps working on SDK runs without a
-            # builder change. Only present when truncated, like the markers.
-            payload["args_length"] = args_len
-        self._emit(EventType.TOOL_CALLED, payload)
+        payload: Dict[str, Any] = {
+            "tool_name": tool_name,
+            **_args_fields(args_repr, args_truncated, args_len),
+        }
+        reported = self._already_reported is not None and self._already_reported()
+        if reported:
+            self._reported_calls.add(id(self.state.tool_calls[-1]))
+        self._emit(EventType.TOOL_CALLED, payload, send=not reported)
         # Human-in-the-loop gate (Capability 2, Phase 2.5): if a
         # require_approval policy matches this tool, block synchronously until a
         # human decides (raises ApprovalDenied on deny/timeout). Suppressed only
@@ -629,8 +673,10 @@ class RunContext:
         # Back-fill success, error, and output on the most recent matching ToolCall.
         # _error_count increments only when a ToolCall is actually found and back-filled
         # so the running total stays in sync with the full-scan baseline in build_metrics.
+        send = True
         for tc in reversed(self.state.tool_calls):
             if tc.tool_name == tool_name and tc.success is None:
+                send = id(tc) not in self._reported_calls
                 tc.success = success
                 tc.error = error_text
                 tc.output_length = computed_length
@@ -640,7 +686,7 @@ class RunContext:
                 break
         if error_text:
             payload["error"] = error_text
-        self._emit(EventType.TOOL_RESPONDED, payload, advance=False)
+        self._emit(EventType.TOOL_RESPONDED, payload, advance=False, send=send)
 
     # ── Retrieval hooks (RAG) ─────────────────────────────────────────────────
 
@@ -1590,7 +1636,11 @@ class RunContext:
                 metrics.get(policy.condition.get("trigger", "")),
             )
 
-    def _emit(self, event_type: EventType, payload: dict, *, advance: bool = True) -> None:
+    def _emit(
+        self, event_type: EventType, payload: dict, *, advance: bool = True, send: bool = True
+    ) -> None:
+        """Record an event on this run, evaluate policies on it, and ship it.
+        ``send=False`` does everything but ship: another reporter already has."""
         if self._closed and event_type not in (EventType.RUN_COMPLETED, EventType.RUN_ERRORED):
             # Closed from another thread (the implicit-run sweeper) while code in
             # this context still held it: never attach events after run.completed.
@@ -1609,7 +1659,8 @@ class RunContext:
             conversation_id=self._conversation_id,
         )
         self.state.events.append(event)
-        self._client._emit(event)
+        if send and event_type not in self._reported_types:
+            self._client._emit(event)
 
         # Evaluate policies after events that change tracked metrics.
         # POLICY_TRIGGERED is excluded to prevent recursive evaluation.

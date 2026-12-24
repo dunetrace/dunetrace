@@ -26,6 +26,7 @@ from __future__ import annotations
 import time
 
 from api_svc.config import settings
+from api_svc.llm_budget import budget
 from dunetrace_schemas import metrics as dt_metrics
 
 # One call site for four features, so this is also the one place their latency
@@ -108,8 +109,11 @@ def missing_key_message() -> str:
     )
 
 
-async def complete(system: str, user: str, *, max_tokens: int) -> str:
+async def complete(system: str, user: str, *, max_tokens: int, org_id: str) -> str:
     """One chat completion, returned as raw text.
+
+    ``org_id`` is whose LLM budget pays for it; raises LLMBudgetExceeded (a 429)
+    once that is spent.
 
     The single place any of the four features talks to a provider, so adding a
     fourth provider is a row in _PROVIDERS rather than another dispatch block.
@@ -117,6 +121,7 @@ async def complete(system: str, user: str, *, max_tokens: int) -> str:
     provider = resolve_provider()
     if provider is None:
         raise ValueError(missing_key_message())
+    budget.spend(org_id)
     # An unconfigured provider is not a call and is not counted; every attempt
     # past this point is, including the ones that raise.
     started = time.perf_counter()

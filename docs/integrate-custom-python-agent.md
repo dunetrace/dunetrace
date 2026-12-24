@@ -277,6 +277,23 @@ app.add_middleware(DunetraceASGIMiddleware, dt=dt, agent_id="my-api-agent", mode
 
 Flask / Django: use `DunetraceWSGIMiddleware` the same way.
 
+The run opens before your handler reads the request, so its user input is only
+`POST /chat`. Detectors and semantic evaluators that compare against what the
+user asked then have nothing to compare with. Say where the text is:
+
+```python
+app.add_middleware(
+    DunetraceASGIMiddleware,
+    dt=dt,
+    agent_id="my-api-agent",
+    user_input=lambda scope, body: json.loads(body)["message"],
+)
+```
+
+The function gets the ASGI scope (or WSGI environ) and the raw body. If it
+raises or returns nothing, the run falls back to the request line. Setting it
+reads the whole request body into memory first.
+
 ### Manual `dt.run()` context manager
 
 Use this for full control over every event — useful when decorators/middleware don't fit your architecture:

@@ -48,9 +48,7 @@ from dunetrace.models import EventType  # noqa: E402
 
 def _make_plugin() -> tuple[DunetraceHermesPlugin, list]:
     """Return (plugin, emitted_events) where emitted_events accumulates every _emit call."""
-    dt = Dunetrace.__new__(Dunetrace)
-    dt._ingest_url = "http://localhost:8001/v1/ingest"
-    dt._api_key = ""
+    dt = Dunetrace(endpoint="http://127.0.0.1:9")
     emitted = []
     dt._emit = lambda event: emitted.append(event)
 
@@ -204,6 +202,14 @@ class TestHermesEventSequence(unittest.TestCase):
         tc = [e for e in events if e.event_type == EventType.TOOL_CALLED][0]
         self.assertEqual(_json.loads(tc.payload["args"]), {"expr": "2+2"})
 
+    def test_tool_args_are_redacted(self):
+        plugin, emitted = _make_plugin()
+        plugin._pre_llm_call(turn_id="t")
+        plugin._pre_tool_call(
+            turn_id="t", tool_name="fetch", args={"url": "u", "api_key": "sk-123"}, tool_call_id="c"
+        )
+        self.assertNotIn("sk-123", emitted[-1].payload["args"])
+
     def test_tool_responded_success_true(self):
         events = self._run_happy()
         tr = [e for e in events if e.event_type == EventType.TOOL_RESPONDED][0]
@@ -285,6 +291,186 @@ class TestHermesEdgeCases(unittest.TestCase):
         plugin._on_session_end(turn_id=tid2, completed=True)
         run_ids = [e.run_id for e in emitted]
         self.assertEqual(len(set(run_ids)), 2)
+
+
+class TestHermesPolicies(unittest.TestCase):
+    """Hermes refuses a tool only when the hook returns a block directive with a
+    message; a raised exception, or None, does something else entirely."""
+
+    TID = "s:t:p"
+
+    def setUp(self):
+        self.dt = Dunetrace(endpoint="http://127.0.0.1:9", api_key="k")
+        self.addCleanup(self.dt.shutdown, timeout=1)
+        self.events = []
+        self.dt._emit = self.events.append
+        self.plugin = DunetraceHermesPlugin(self.dt, agent_id="a", model="m")
+
+    def _start(self):
+        self.plugin._pre_llm_call(turn_id=self.TID, user_message="hi")
+
+    def _pre(self, call_id="c1", tool="wire_money", args=None):
+        return self.plugin._pre_tool_call(
+            turn_id=self.TID, tool_name=tool, args=args or {"amount": 5000}, tool_call_id=call_id
+        )
+
+    def _post(self, call_id="c1", status="ok", tool="wire_money"):
+        self.plugin._post_tool_call(
+            turn_id=self.TID, tool_name=tool, tool_call_id=call_id, status=status, result="r"
+        )
+
+    def _count(self, kind):
+        return sum(e.event_type is kind for e in self.events)
+
+    def _stop_after(self, n):
+        self.dt.add_policy(
+            name="cap",
+            condition={"trigger": "tool_call_count", "operator": "gte", "value": n},
+            action={"type": "stop"},
+        )
+
+    def _gate(self, decision, mode="enforcing"):
+        self.dt.add_policy(
+            name="gate",
+            condition={
+                "trigger": "before_tool_call",
+                "operator": "eq",
+                "value": "wire_money",
+                "match": {"args.amount": {"gt": 100}},
+            },
+            action={"type": "require_approval", "params": {"timeout_s": 1}},
+            mode=mode,
+        )
+        self.dt._create_approval_request = lambda *a, **k: {"id": 1, "status": "pending"}
+        self.dt._get_approval = lambda i: {"id": 1, "status": decision}
+
+    def test_no_policy_lets_the_tool_run_and_reports_it_once(self):
+        self._start()
+        self.assertIsNone(self._pre())
+        self._post()
+        self.plugin._on_session_end(turn_id=self.TID, completed=True)
+        self.assertEqual(self._count(EventType.TOOL_CALLED), 1)
+        self.assertEqual(self._count(EventType.TOOL_RESPONDED), 1)
+        self.assertEqual(self.events[-1].event_type, EventType.RUN_COMPLETED)
+
+    def test_stop_blocks_this_tool_and_every_later_one(self):
+        self._stop_after(2)
+        self._start()
+        self.assertIsNone(self._pre("c1"))
+        self._post("c1")
+        for call_id in ("c2", "c3"):
+            directive = self._pre(call_id)
+            self.assertEqual(directive["action"], "block")
+            self.assertIn("cap", directive["message"])
+            self._post(call_id, status="blocked")
+        self.plugin._on_session_end(turn_id=self.TID, completed=True)
+        self.assertEqual(self._count(EventType.TOOL_RESPONDED), 1)
+        last = self.events[-1]
+        self.assertEqual(last.event_type, EventType.RUN_ERRORED)
+        self.assertEqual(last.payload["exit_reason"], "policy_violation")
+        self.assertEqual(last.payload["policy_name"], "cap")
+
+    def test_a_stop_ends_with_its_turn(self):
+        self._stop_after(1)
+        self._start()
+        self.assertIsNotNone(self._pre())
+        self.plugin._on_session_end(turn_id=self.TID, completed=True)
+        self.TID = "s:t:next"
+        self._start()
+        self.assertIsNone(self.plugin._turns[self.TID].stopped_by)
+
+    def test_a_stop_on_the_llm_response_blocks_the_next_tool(self):
+        self.dt.add_policy(
+            name="tokens",
+            condition={"trigger": "step_count", "operator": "gte", "value": 1},
+            action={"type": "stop"},
+        )
+        self._start()
+        self.plugin._pre_api_request(turn_id=self.TID, api_request_id="r", model="m")
+        self.plugin._post_api_request(turn_id=self.TID, api_request_id="r", usage={})
+        self.assertEqual(self._pre()["action"], "block")
+        self.assertEqual(self._count(EventType.TOOL_CALLED), 0)
+
+    def test_denied_approval_blocks_only_that_call(self):
+        self._gate("denied")
+        self._start()
+        self.assertEqual(self._pre()["action"], "block")
+        self.assertIsNone(self._pre("c2", args={"amount": 5}))
+        self.assertIsNone(self._pre("c3", tool="search"))
+        self.assertEqual(self._count(EventType.APPROVAL_DENIED), 1)
+
+    def test_granted_approval_lets_it_run(self):
+        self._gate("granted")
+        self._start()
+        self.assertIsNone(self._pre())
+
+    def test_unreachable_approval_service_blocks(self):
+        self._gate("granted")
+
+        def down(*a, **k):
+            raise OSError("connection refused")
+
+        self.dt._create_approval_request = down
+        self._start()
+        self.assertEqual(self._pre()["action"], "block")
+
+    def test_dry_run_reports_a_verdict_and_blocks_nothing(self):
+        self._gate("denied", mode="dry_run")
+        self._start()
+        self.assertIsNone(self._pre())
+        self.assertEqual(self._count(EventType.POLICY_EVALUATED), 1)
+
+    def test_an_error_in_the_policy_check_does_not_block(self):
+        self._stop_after(1)
+        self._start()
+        with patch.object(self.dt._policy_engine, "decide", side_effect=KeyError("bug")):
+            self.assertIsNone(self._pre())
+
+    def test_waiting_for_a_human_does_not_hold_up_other_tools(self):
+        import threading
+
+        self._gate("granted")
+        asked, decide = threading.Event(), threading.Event()
+
+        def wait(_):
+            asked.set()
+            decide.wait(5)
+            return {"id": 1, "status": "granted"}
+
+        self.dt._get_approval = wait
+        self._start()
+        gated = threading.Thread(target=self._pre)
+        gated.start()
+        self.assertTrue(asked.wait(5))
+        other = threading.Thread(target=lambda: self._pre("c2", tool="search"))
+        other.start()
+        other.join(2)
+        stuck = other.is_alive()
+        decide.set()
+        gated.join(5)
+        self.assertFalse(stuck)
+
+
+class TestRegister(unittest.TestCase):
+    def _endpoints(self, **env):
+        from dunetrace.integrations import hermes
+
+        made = {}
+        with (
+            patch.dict("os.environ", env, clear=True),
+            patch("dunetrace.Dunetrace", side_effect=lambda **k: made.update(k) or MagicMock()),
+        ):
+            hermes.register(MagicMock())
+        return made["endpoint"]
+
+    def test_endpoint(self):
+        self.assertEqual(self._endpoints(), "http://localhost:8001")
+        self.assertEqual(
+            self._endpoints(DUNETRACE_ENDPOINT="http://in", DUNETRACE_API_URL="http://api"),
+            "http://in",
+        )
+        self.assertEqual(self._endpoints(DUNETRACE_API_URL="http://in"), "http://in")
+        self.assertIsNone(self._endpoints(DUNETRACE_DSN="https://k@in"))
 
 
 if __name__ == "__main__":

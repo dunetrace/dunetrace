@@ -188,6 +188,22 @@ await dt.run("my-agent", { userInput: prompt, model: "gpt-4o" }, async (run) => 
 
 See [integrate-vercel-ai.md](../../docs/integrate-vercel-ai.md) for streaming, Next.js, and `traceGenerateText`. Requires the `ai` package (`npm install ai`).
 
+## Policies and approvals
+
+Stop a run that goes too far, or hold a tool call until a human approves it:
+
+```typescript
+dt.addPolicy({
+  name: "cap tool calls",
+  condition: { trigger: "tool_call_count", operator: "gt", value: 20 },
+  action: { type: "stop" },   // throws PolicyViolation
+});
+```
+
+Dashboard policies are fetched when a run starts; set `DUNETRACE_POLICY_SECRET`
+to enforce them. See
+[Policies and approvals](https://github.com/dunetrace/dunetrace/blob/main/docs/integrate-typescript-agent.md#policies-and-approvals).
+
 ## Runs that open themselves
 
 A wrapped OpenAI, Anthropic or Mistral call with no run active opens an
@@ -347,7 +363,7 @@ Node.js only — there is no browser build of this SDK today (`engines.node >= 2
 
 ## What it detects
 
-37 structural detectors run on every completed run — no LLM, no configuration required. Detection runs server-side (the same detector worker processes every agent's events regardless of source SDK), so additions here apply to TypeScript agents automatically. A few of the main ones:
+38 structural detectors run on every completed run — no LLM, no configuration required. Detection runs server-side (the same detector worker processes every agent's events regardless of source SDK), so additions here apply to TypeScript agents automatically. A few of the main ones:
 
 | Category | Detectors |
 |---|---|
@@ -356,7 +372,7 @@ Node.js only — there is no browser build of this SDK today (`engines.node >= 2
 | Security | `PROMPT_INJECTION_SIGNAL` `MEMORY_POISONING` |
 | Silent degradation | `PREMATURE_TERMINATION` `RUNAWAY_ITERATION` |
 
-→ [docs/detectors.md](https://github.com/dunetrace/dunetrace/blob/main/docs/detectors.md) for the full list of 37 detectors
+→ [docs/detectors.md](https://github.com/dunetrace/dunetrace/blob/main/docs/detectors.md) for the full list of 38 detectors
 
 You can also define **custom detectors** in plain English from the dashboard or API. They run in shadow mode on every run and accumulate results before any alert fires. → [Custom detectors](https://github.com/dunetrace/dunetrace/blob/main/docs/detectors.md#custom-detectors)
 

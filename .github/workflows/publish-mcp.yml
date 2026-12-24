@@ -1,0 +1,54 @@
+name: Publish dunetrace-mcp to PyPI
+
+# Its own tag, since the MCP server is versioned separately from the SDK:
+#   git tag mcp-v0.4.10 && git push origin mcp-v0.4.10
+#
+# PyPI has to know this workflow before the first run: on the dunetrace-mcp
+# project, Publishing > add a GitHub publisher with workflow `publish-mcp.yml`
+# and environment `pypi`.
+on:
+  push:
+    tags:
+      - "mcp-v*"
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  build-and-publish:
+    needs: test
+    name: Build and publish
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write   # required for OIDC trusted publishing
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # skip-existing below turns a forgotten version bump into a green release
+      # that publishes nothing.
+      - name: Check the tag matches the package version
+        run: |
+          version=$(python -c "import tomllib; print(tomllib.load(open('packages/mcp-server/pyproject.toml', 'rb'))['project']['version'])")
+          if [ "mcp-v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME, but packages/mcp-server is at $version"
+            exit 1
+          fi
+
+      - name: Build package
+        working-directory: packages/mcp-server
+        run: |
+          pip install build
+          rm -rf dist/
+          python -m build
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: packages/mcp-server/dist/
+          skip-existing: true

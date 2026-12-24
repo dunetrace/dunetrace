@@ -43,6 +43,14 @@ repos:
     rev: v8.21.2
     hooks:
       - id: gitleaks
+      # The hook above reads the staged diff, which in CI is always empty. This
+      # one reads every commit reachable from HEAD; CI runs it (`pre-commit run
+      # gitleaks-history --hook-stage manual`), a local commit does not.
+      - id: gitleaks
+        alias: gitleaks-history
+        name: Detect hardcoded secrets (history)
+        entry: gitleaks git --log-opts=HEAD --redact --no-banner --verbose
+        stages: [manual]
 
   - repo: local
     hooks:

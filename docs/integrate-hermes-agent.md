@@ -57,9 +57,22 @@ Each `run_conversation()` call becomes one Dunetrace run, keyed on Hermes's own
 
 Dunetrace hooks into [Hermes Agent](https://github.com/nousresearch/hermes-agent)'s plugin system — every LLM call, tool call, and session boundary is captured with no changes to your agent code. Each `run_conversation()` call becomes one Dunetrace run (Hermes's `turn_id` is used as the `run_id`).
 
-**Policies and approvals are not enforced here.** The plugin records Hermes's
-LLM and tool calls without evaluating policies. Neither `stop` nor
-`require_approval` acts on them, and a dry-run policy reports no firings. See
+## Policies and approvals
+
+Policies act on Hermes's tool calls. A refused call never runs, and the model is
+told why.
+
+- **`stop`** refuses the tool call it fires on and every later one in the same
+  turn. Hermes has no way to end a turn from a tool hook, so the model still
+  gets to answer. The run is recorded as errored, with the policy's name.
+- **`require_approval`** holds the call until someone decides. Hermes gives a
+  hook 30 seconds by default and then refuses the call itself, so set
+  `plugins.hook_callback_timeout` in the Hermes config above the policy's
+  `timeout_s`.
+
+Needs a Hermes version whose `pre_tool_call` hook can block. On one that only
+observes, the plugin's answer is ignored and the tool runs, so check with one
+denied call before relying on it. See
 [Where policies are enforced](policies.md#where-policies-are-enforced).
 
 ## Verification
@@ -115,7 +128,7 @@ detectors use static thresholds until a baseline exists. Check
 
 ### Persistent plugin (CLI users)
 
-Install the plugin once so it activates for every `hermes` CLI session — see `~/.hermes/plugins/` in the Hermes docs for the plugin registration format. Configure via env vars: `DUNETRACE_API_URL`, `DUNETRACE_API_KEY`, `DUNETRACE_AGENT_ID`.
+Install the plugin once so it activates for every `hermes` CLI session — see `~/.hermes/plugins/` in the Hermes docs for the plugin registration format. Configure via env vars: `DUNETRACE_ENDPOINT` (ingest), `DUNETRACE_API_URL` (Customer API, needed for approvals), `DUNETRACE_API_KEY`, `DUNETRACE_AGENT_ID`. `DUNETRACE_API_URL` on its own is still read as the ingest endpoint, as it was up to 0.6.2, with a warning.
 
 ### Data handling
 

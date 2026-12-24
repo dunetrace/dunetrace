@@ -316,7 +316,9 @@ async def explain_signal(
     failure_type = signal["failure_type"]
 
     try:
-        llm_result = await _call_llm(user_prompt, failure_type)
+        llm_result = await _call_llm(user_prompt, failure_type, org_id=org_id)
+    except HTTPException:
+        raise  # the LLM budget's 429, which says when to retry
     except Exception as exc:
         logger.warning("LLM explain call failed: %s", exc)
         raise HTTPException(status_code=502, detail="Analysis unavailable. Try again.")
@@ -544,7 +546,7 @@ async def _attempt_real_diff(
             return None
 
         new_content = await generate_real_file_content(
-            root_cause, fix_content, resolved["file_path"], current_content
+            root_cause, fix_content, resolved["file_path"], current_content, org_id=org_id
         )
         if new_content is None:
             return None
@@ -729,7 +731,7 @@ async def fix_status(
     return status
 
 
-async def _call_llm(user_prompt: str, failure_type: str = "") -> Dict[str, str]:
+async def _call_llm(user_prompt: str, failure_type: str = "", *, org_id: str) -> Dict[str, str]:
     if failure_type in _CODE_CHANGE_TYPES:
         fix_instruction = (
             "fix_content: one sentence (under 120 chars) describing the specific "
@@ -766,7 +768,7 @@ async def _call_llm(user_prompt: str, failure_type: str = "") -> Dict[str, str]:
         f"{fix_instruction}"
     )
 
-    raw = await llm_provider.complete(system, user_prompt, max_tokens=900)
+    raw = await llm_provider.complete(system, user_prompt, max_tokens=900, org_id=org_id)
 
     # Strip markdown code fences (model sometimes wraps JSON in ```json...```)
     raw_clean = raw.strip()

@@ -149,8 +149,10 @@ def create_app() -> FastAPI:
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"] if settings.is_dev else ["https://app.dunetrace.io"],
-        allow_methods=["GET", "POST", "DELETE", "PATCH"],
+        allow_origins=["*"] if settings.is_dev else settings.CORS_ORIGINS,
+        # Every method the routes use: a missing one fails only in the browser,
+        # on the preflight. test_cors.py checks this against the route table.
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=["Authorization", "Content-Type"],
     )
 

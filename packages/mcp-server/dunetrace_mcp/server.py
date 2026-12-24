@@ -69,7 +69,7 @@ mcp = FastMCP(
     "dunetrace",
     instructions=textwrap.dedent("""
         Dunetrace monitors AI agents in production and detects structural failures
-        with 37 structural detectors (tool loops, cost spikes, context bloat, goal
+        with 38 structural detectors (tool loops, cost spikes, context bloat, goal
         abandonment, retrieval degradation, malformed tool calls, and the rest).
 
         Use these tools to answer questions like:
@@ -1960,7 +1960,7 @@ def doc_integrate_langdock() -> str:
 
 @mcp.resource("dunetrace://docs/detectors")
 def doc_detectors() -> str:
-    """Reference: all 37 structural detectors, thresholds, evidence fields, and tuning."""
+    """Reference: all 38 structural detectors, thresholds, evidence fields, and tuning."""
     return _read_doc("detectors.md")
 
 
@@ -2462,7 +2462,7 @@ _GUIDES: dict[str, str] = {
         | tool.name attribute or name contains tool/function_call | tool.called + tool.responded |
         | vector_db.* / retrieval.* attributes or name contains pinecone/rag/search | retrieval.called + retrieval.responded |
 
-        All 37 structural detectors run automatically on each completed trace.
+        All 38 structural detectors run automatically on each completed trace.
 
         ## Agent identity
 

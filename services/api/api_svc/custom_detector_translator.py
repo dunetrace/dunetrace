@@ -109,7 +109,7 @@ Rules:
 _USER_PROMPT = "Translate this detector description:\n\n{description}"
 
 
-async def translate_description(description: str) -> dict:
+async def translate_description(description: str, *, org_id: str) -> dict:
     """Call LLM to convert plain-English description to structured detector config.
 
     Returns either a config dict (requires_content=false) or
@@ -125,7 +125,7 @@ async def translate_description(description: str) -> dict:
 
     if not llm_provider.llm_configured():
         raise ValueError(llm_provider.missing_key_message())
-    text = await llm_provider.complete(system, user, max_tokens=512)
+    text = await llm_provider.complete(system, user, max_tokens=512, org_id=org_id)
     return _parse_json((text or "").strip())
 
 

@@ -20,7 +20,14 @@ export type EventType =
   // Agent memory channel — see run.memoryWritten/memoryRead/memoryCleared.
   | "memory.written"
   | "memory.read"
-  | "memory.cleared";
+  | "memory.cleared"
+  // Runtime policies and human approvals.
+  | "policy.triggered"
+  | "policy.evaluated"
+  | "approval.requested"
+  | "approval.granted"
+  | "approval.denied"
+  | "approval.timeout";
 
 /** VAD transition kinds accepted by run.voiceActivityDetected(). */
 export type VadType = "speech_start" | "speech_end" | "silence" | "barge_in";
@@ -227,6 +234,17 @@ export interface ClientOptions {
    *  words, so `"X-Session-Id"` and `"xSessionId"` are the same entry, and an
    *  entry matches a key that equals it or ends with `_<entry>`. */
   redactKeys?: string[];
+  /** Customer API base URL, used only for human approvals. Env
+   *  `DUNETRACE_API_URL`; default `http://localhost:8002`. */
+  apiUrl?: string;
+  /** Verifies policies made in the dashboard. Env `DUNETRACE_POLICY_SECRET`,
+   *  matching `POLICY_SIGNING_SECRET` on the server. Without it a dashboard
+   *  policy that would change what the agent does is only recorded. Policies
+   *  added with `addPolicy()` never need it. */
+  policySecret?: string;
+  /** Ship a record of every policy evaluation, not just dry-run firings. Env
+   *  `DUNETRACE_POLICY_EVAL_REPORTING`; default false. */
+  policyEvaluationReporting?: boolean;
   /** Flush the buffer when the process exits naturally, so a script that never
    *  calls `dt.shutdown()` still ships its events (the periodic drain timer is
    *  unref'd and a short-lived process exits before it ever fires). Defaults to

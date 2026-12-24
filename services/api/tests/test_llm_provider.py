@@ -64,7 +64,7 @@ class TestComplete(unittest.IsolatedAsyncioTestCase):
     async def test_raises_rather_than_calling_anything_when_unconfigured(self):
         with patch("api_svc.llm_provider.settings", _settings()):
             with self.assertRaises(ValueError):
-                await llm_provider.complete("sys", "user", max_tokens=10)
+                await llm_provider.complete("sys", "user", max_tokens=10, org_id="org-a")
 
     async def test_mistral_goes_to_mistrals_endpoint_via_the_openai_client(self):
         """Mistral's chat API is OpenAI-compatible, so it reuses that client
@@ -80,7 +80,7 @@ class TestComplete(unittest.IsolatedAsyncioTestCase):
             patch("api_svc.llm_provider.settings", _settings(mistral="m-key", pinned="mistral")),
             patch("openai.AsyncOpenAI", ctor),
         ):
-            out = await llm_provider.complete("sys", "user", max_tokens=64)
+            out = await llm_provider.complete("sys", "user", max_tokens=64, org_id="org-a")
 
         self.assertEqual(out, "hello")
         self.assertEqual(ctor.call_args.kwargs["base_url"], "https://api.mistral.ai/v1")
@@ -100,7 +100,7 @@ class TestComplete(unittest.IsolatedAsyncioTestCase):
             patch("api_svc.llm_provider.settings", _settings(openai="sk-oai")),
             patch("openai.AsyncOpenAI", ctor),
         ):
-            await llm_provider.complete("sys", "user", max_tokens=64)
+            await llm_provider.complete("sys", "user", max_tokens=64, org_id="org-a")
 
         self.assertIsNone(ctor.call_args.kwargs["base_url"])
 
@@ -114,7 +114,7 @@ class TestComplete(unittest.IsolatedAsyncioTestCase):
             patch("api_svc.llm_provider.settings", _settings(anthropic="sk-ant")),
             patch("anthropic.AsyncAnthropic", MagicMock(return_value=client)),
         ):
-            out = await llm_provider.complete("sys", "user", max_tokens=64)
+            out = await llm_provider.complete("sys", "user", max_tokens=64, org_id="org-a")
 
         self.assertEqual(out, "answer")
 

@@ -142,7 +142,7 @@ def _validate_config(config: dict) -> None:
 
 
 @router.post("/preview")
-async def preview_detector(body: PreviewRequest):
+async def preview_detector(body: PreviewRequest, org_id: str = Depends(require_org)):
     """Translate plain-English description to structured config via LLM.
 
     Returns either:
@@ -150,7 +150,9 @@ async def preview_detector(body: PreviewRequest):
       - {requires_content: true, reason: "..."}
     """
     try:
-        config = await translate_description(body.description)
+        config = await translate_description(body.description, org_id=org_id)
+    except HTTPException:
+        raise  # the LLM budget's 429
     except ValueError as exc:
         raise HTTPException(503, str(exc))
     except Exception as exc:

@@ -49,6 +49,8 @@ except ImportError:
 
 from dunetrace.context import _current_run
 from dunetrace.models import agent_version as calc_version
+from dunetrace.redaction import put_capped
+from dunetrace.run_context import _read_redaction_settings, tool_args_fields
 
 if TYPE_CHECKING:
     from dunetrace.client import Dunetrace
@@ -100,6 +102,10 @@ class _RunCtx:
     # span_id → "llm" | "tool" | "handoff" for end handling.
     span_kinds: Dict[str, str] = field(default_factory=dict)
     ctx_token: Any = field(default=None, repr=False)  # _current_run reset token
+    claimed_spans: set = field(default_factory=set)  # function spans a @dt.tool ran in
+    # span_id → span of a tool whose tool.called is still to be sent: the SDK sets
+    # a function span's input only after starting it.
+    unsent_tools: Dict[str, Any] = field(default_factory=dict)
 
 
 class DunetraceTracingProcessor(TracingProcessor):  # type: ignore[misc]
@@ -146,7 +152,12 @@ class DunetraceTracingProcessor(TracingProcessor):  # type: ignore[misc]
     # ── Internal helpers ──────────────────────────────────────────────────────
 
     def _safe_emit(
-        self, event_type: Any, ctx: _RunCtx, payload: dict, step: Optional[int] = None
+        self,
+        event_type: Any,
+        ctx: _RunCtx,
+        payload: dict,
+        step: Optional[int] = None,
+        timestamp: Optional[float] = None,
     ) -> None:
         """Emit one event, swallowing any exception so the agent is never broken."""
         # A terminal closes the run, so any stream the caller abandoned must
@@ -177,10 +188,33 @@ class DunetraceTracingProcessor(TracingProcessor):  # type: ignore[misc]
                     agent_version=self._version,
                     step_index=step if step is not None else ctx.step,
                     payload=payload,
+                    timestamp=timestamp if timestamp is not None else time.time(),
                 )
             )
         except Exception as exc:
             logger.warning("Dunetrace: failed to emit %s: %s", event_type, exc)
+
+    def _send_tool_called(self, ctx: _RunCtx, span_id: str) -> None:
+        """Send a tool span's tool.called, once, as of when the span started."""
+        from dunetrace.models import EventType
+
+        with self._lock:
+            span = ctx.unsent_tools.pop(span_id, None)
+            started, step = ctx.span_starts.get(span_id), ctx.span_steps.get(span_id)
+        if span is None:
+            return
+        span_data = getattr(span, "span_data", None)
+        args = getattr(span_data, "input", "") or ""
+        self._safe_emit(
+            EventType.TOOL_CALLED,
+            ctx,
+            {
+                "tool_name": self._tool_name(span_data),
+                **(tool_args_fields(self._client, args) if args else {"args": ""}),
+            },
+            step=step,
+            timestamp=started,
+        )
 
     def _ensure_run_started(self, ctx: _RunCtx) -> None:
         """Emit ``run.started`` once we know the user input (or at trace end)."""
@@ -221,6 +255,8 @@ class DunetraceTracingProcessor(TracingProcessor):  # type: ignore[misc]
         from dunetrace.models import EventType
 
         self._ensure_run_started(ctx)
+        for span_id in list(ctx.unsent_tools):  # tools still running at the end
+            self._send_tool_called(ctx, span_id)
 
         # Snapshot under the lock: had_error/last_error can be written lock-held
         # from a racing _emit_llm_responded (payload-level LLM failure).
@@ -254,6 +290,35 @@ class DunetraceTracingProcessor(TracingProcessor):  # type: ignore[misc]
         self._cleanup(trace_id)
         self._client.flush()
 
+    def _claim_current_tool_span(self) -> bool:
+        """True when the ``@dt.tool`` call being made is the function tool the SDK
+        is running, which this processor reported when its span started.
+
+        First claim per span wins: ``@function_tool`` over ``@dt.tool`` is one call
+        seen twice, but another ``@dt.tool`` called from inside that tool is a
+        call of its own and must still be sent."""
+        try:
+            from agents.tracing import get_current_span
+
+            span = get_current_span()
+            span_id = str(getattr(span, "span_id", "") or "")
+            with self._lock:
+                ctx = self._runs.get(str(getattr(span, "trace_id", "") or ""))
+                if (
+                    ctx is None
+                    or ctx.span_kinds.get(span_id) != "tool"
+                    or span_id in ctx.claimed_spans
+                ):
+                    return False
+                ctx.claimed_spans.add(span_id)
+            # Now, ahead of anything this call causes: an approval request must
+            # not precede the call it is about.
+            self._send_tool_called(ctx, span_id)
+            return True
+        except Exception:
+            # Unsure: send it. A duplicate is better than a missing call.
+            return False
+
     # ── TracingProcessor hooks ─────────────────────────────────────────────────
 
     def on_trace_start(self, trace: Any) -> None:
@@ -281,6 +346,7 @@ class DunetraceTracingProcessor(TracingProcessor):  # type: ignore[misc]
                 input_text=ctx.input_text or "",
                 run_id=ctx.run_id,
             )
+            run_ctx._already_reported = self._claim_current_tool_span
             existing = _current_run.get(None)
             if existing is None or existing.run_id == ctx.run_id:
                 ctx.ctx_token = _current_run.set(run_ctx)
@@ -324,7 +390,7 @@ class DunetraceTracingProcessor(TracingProcessor):  # type: ignore[misc]
 
             ctx: Optional[_RunCtx] = None
             emit_llm: Optional[Tuple[str, int]] = None
-            emit_tool: Optional[Tuple[str, str, int]] = None
+            emit_tool = False
             emit_handoff: Optional[Tuple[str, str, int]] = None
 
             with self._lock:
@@ -380,9 +446,8 @@ class DunetraceTracingProcessor(TracingProcessor):  # type: ignore[misc]
                         ctx.span_steps[span_id] = step
                         ctx.span_kinds[span_id] = "tool"
                         ctx.open_spans += 1
-                    tool_name = self._tool_name(span_data)
-                    args = str(getattr(span_data, "input", "") or "")
-                    emit_tool = (tool_name, args, step)
+                    ctx.unsent_tools[span_id] = span
+                    emit_tool = True
 
                 elif span_type == _HANDOFF_SPAN_TYPE:
                     ctx.step += 1
@@ -402,7 +467,7 @@ class DunetraceTracingProcessor(TracingProcessor):  # type: ignore[misc]
             # incomplete input. The first emitted LLM span still drives the
             # input fallback above before this runs; a run with no emitting
             # spans is started lazily at trace end via _finish_run.
-            if emit_llm is not None or emit_tool is not None or emit_handoff is not None:
+            if emit_llm is not None or emit_tool or emit_handoff is not None:
                 self._ensure_run_started(ctx)
 
             from dunetrace.models import EventType
@@ -410,14 +475,11 @@ class DunetraceTracingProcessor(TracingProcessor):  # type: ignore[misc]
             if emit_llm is not None:
                 model, step = emit_llm
                 self._safe_emit(EventType.LLM_CALLED, ctx, {"model": model}, step=step)
-            elif emit_tool is not None:
-                tool_name, args, step = emit_tool
-                self._safe_emit(
-                    EventType.TOOL_CALLED,
-                    ctx,
-                    {"tool_name": tool_name, "args": args},
-                    step=step,
-                )
+            elif emit_tool:
+                # Otherwise it goes out once the input is set: when a @dt.tool
+                # inside it starts, or when it ends.
+                if getattr(span_data, "input", None) or not span_id:
+                    self._send_tool_called(ctx, span_id)
             elif emit_handoff is not None:
                 from_agent, to_agent, step = emit_handoff
                 self._safe_emit(
@@ -444,10 +506,14 @@ class DunetraceTracingProcessor(TracingProcessor):  # type: ignore[misc]
             latency_ms = 0
             step: Optional[int] = None
             emit_llm = False
-            emit_tool_ok: Optional[Tuple[str, int]] = None
+            emit_tool_ok: Optional[Tuple[str, str]] = None
             emit_tool_err: Optional[Tuple[str, str]] = None
             emit_handoff_ok: Optional[Tuple[str, int]] = None
             emit_handoff_err: Optional[Tuple[str, str]] = None
+
+            open_run = self._runs.get(trace_id)
+            if open_run is not None:
+                self._send_tool_called(open_run, span_id)
 
             with self._lock:
                 ctx = self._runs.get(trace_id)
@@ -481,7 +547,7 @@ class DunetraceTracingProcessor(TracingProcessor):  # type: ignore[misc]
                         emit_tool_err = (tool_name, self._error_str(error))
                     else:
                         output = getattr(span_data, "output", "") or ""
-                        emit_tool_ok = (tool_name, len(str(output)))
+                        emit_tool_ok = (tool_name, str(output))
                 elif span_kind == "handoff":
                     to_agent = str(getattr(span_data, "to_agent", None) or "unknown")
                     tool_name = f"handoff:{to_agent}"
@@ -527,16 +593,19 @@ class DunetraceTracingProcessor(TracingProcessor):  # type: ignore[misc]
                         span_id,
                     )
                 else:
-                    tool_name, output_len = emit_tool_ok
+                    tool_name, output_text = emit_tool_ok
+                    tool_payload: Dict[str, Any] = {
+                        "tool_name": tool_name,
+                        "success": True,
+                        "output_length": len(output_text),
+                        "latency_ms": latency_ms,
+                    }
+                    max_chars, _, _ = _read_redaction_settings(self._client)
+                    put_capped(tool_payload, "output", output_text, max_chars)
                     self._safe_emit(
                         EventType.TOOL_RESPONDED,
                         ctx,
-                        {
-                            "tool_name": tool_name,
-                            "success": True,
-                            "output_length": output_len,
-                            "latency_ms": latency_ms,
-                        },
+                        tool_payload,
                         step=step,
                     )
                     self._client.flush()

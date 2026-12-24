@@ -33,6 +33,11 @@ Hook → Dunetrace event mapping:
     post_tool_call    → tool.responded
     on_session_end    → run.completed / run.errored
 
+Policies are checked on these hooks too. Hermes can refuse a tool call but not
+end a turn from a tool hook, so a `stop` refuses the tool call it fires on and
+every later one in the turn; the model is told why and answers without tools,
+and the run is recorded as errored.
+
 The Hermes `turn_id` is used as the Dunetrace `run_id` (one user message =
 one run). Session IDs span multiple turns; we track each turn independently.
 """
@@ -44,14 +49,26 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Set
 
 from dunetrace.models import AgentEvent, EventType, agent_version as calc_version
+from dunetrace.policies import ApprovalDenied, PolicyViolation
+from dunetrace.run_context import RunContext, tool_args_fields
 
 if TYPE_CHECKING:
     from dunetrace import Dunetrace
 
 logger = logging.getLogger("dunetrace.hermes")
+
+# Events this plugin ships itself, from Hermes's own ids and timings.
+_REPORTED = frozenset(
+    {
+        EventType.LLM_CALLED,
+        EventType.LLM_RESPONDED,
+        EventType.TOOL_CALLED,
+        EventType.TOOL_RESPONDED,
+    }
+)
 
 
 @dataclass
@@ -65,6 +82,13 @@ class _TurnCtx:
     llm_starts: Dict[str, float] = field(default_factory=dict)
     # tool_call_id → wall-clock start time
     tool_starts: Dict[str, float] = field(default_factory=dict)
+    # What policies are evaluated on. None if it could not be built.
+    policy_run: Optional[RunContext] = None
+    # Hermes may run a turn's tool calls in parallel, each hook on its own
+    # thread, and a RunContext is not thread-safe.
+    policy_lock: Any = field(default_factory=threading.Lock)
+    stopped_by: Optional[PolicyViolation] = None
+    refused: Set[str] = field(default_factory=set)  # tool_call_ids a policy refused
 
 
 class DunetraceHermesPlugin:
@@ -85,6 +109,7 @@ class DunetraceHermesPlugin:
     ) -> None:
         self._client = client
         self._agent_id = agent_id
+        self._tools = list(tools or [])
         self._version = calc_version(system_prompt, model, tools or [])
         self._lock = threading.Lock()
         self._turns: Dict[str, _TurnCtx] = {}  # turn_id → ctx
@@ -130,7 +155,7 @@ class DunetraceHermesPlugin:
     ) -> None:
         """Fires once per user message, before the first LLM API call — run boundary."""
         run_id = turn_id or session_id or str(uuid.uuid4())
-        ctx = _TurnCtx(run_id=run_id)
+        ctx = _TurnCtx(run_id=run_id, policy_run=self._policy_run(run_id, user_message))
         with self._lock:
             self._turns[turn_id] = ctx
 
@@ -169,6 +194,7 @@ class DunetraceHermesPlugin:
             step=step,
             payload={"model": model, "prompt_tokens": approx_input_tokens or None},
         )
+        self._check(ctx, lambda run: run.llm_called(model, prompt_tokens=approx_input_tokens or 0))
 
     def _post_api_request(
         self,
@@ -198,6 +224,14 @@ class DunetraceHermesPlugin:
                 "finish_reason": finish_reason or "stop",
             },
         )
+        self._check(
+            ctx,
+            lambda run: run.llm_responded(
+                completion_tokens=u.get("output_tokens") or 0,
+                latency_ms=latency_ms or 0,
+                finish_reason=finish_reason or "stop",
+            ),
+        )
 
     def _pre_tool_call(
         self,
@@ -207,34 +241,40 @@ class DunetraceHermesPlugin:
         args: Optional[Dict[str, Any]] = None,
         tool_call_id: str = "",
         **_: Any,
-    ) -> None:
+    ) -> Optional[Dict[str, str]]:
+        """Returns Hermes's block directive when a policy refuses the call."""
         ctx = self._get_ctx(turn_id)
         if not ctx:
-            return
+            return None
+        if ctx.stopped_by is not None:
+            return self._refuse(ctx, tool_call_id, ctx.stopped_by)
         with self._lock:
             ctx.step += 1
             step = ctx.step
             ctx.tool_starts[tool_call_id] = time.time()
 
-        # JSON, like the rest of the SDK: str(dict) is not parseable by the
-        # server-side detectors that read structured args.
-        if not args:
-            args_str = ""
-        elif isinstance(args, str):
-            args_str = args
-        else:
-            from dunetrace.redaction import serialize_capped
-
-            args_str = serialize_capped(args, None)[0]
         self._safe_emit(
             EventType.TOOL_CALLED,
             ctx,
             step=step,
             payload={
                 "tool_name": tool_name,
-                "args": args_str,
+                **(tool_args_fields(self._client, args) if args else {"args": ""}),
             },
         )
+        self._check(
+            ctx, lambda run: run.tool_called(tool_name, args or {}, _enforce_approval=False)
+        )
+        if ctx.stopped_by is not None:
+            return self._refuse(ctx, tool_call_id, ctx.stopped_by)
+        if ctx.policy_run is not None:
+            # Outside policy_lock: this waits for a human, and the turn's other
+            # tool calls must not time out behind it.
+            try:
+                ctx.policy_run._enforce_tool_approval_sync(tool_name, args or {})
+            except ApprovalDenied as exc:
+                return self._refuse(ctx, tool_call_id, exc)
+        return None
 
     def _post_tool_call(
         self,
@@ -251,9 +291,15 @@ class DunetraceHermesPlugin:
         ctx = self._get_ctx(turn_id)
         if not ctx:
             return
+        with self._lock:
+            if tool_call_id in ctx.refused:
+                # Hermes reports a refused call here too; the tool never ran.
+                ctx.refused.discard(tool_call_id)
+                return
 
         ok = status == "ok"
-        output_len = len(str(result)) if result is not None else 0
+        result_text = str(result) if result is not None else ""
+        output_len = len(result_text)
 
         payload: dict = {
             "tool_name": tool_name,
@@ -265,6 +311,16 @@ class DunetraceHermesPlugin:
             payload["error"] = error_message
 
         self._safe_emit(EventType.TOOL_RESPONDED, ctx, payload=payload)
+        self._check(
+            ctx,
+            lambda run: run.tool_responded(
+                tool_name,
+                success=ok,
+                output=result_text,
+                latency_ms=duration_ms or 0,
+                error=error_message,
+            ),
+        )
 
     def _on_session_end(
         self,
@@ -279,17 +335,68 @@ class DunetraceHermesPlugin:
         if not ctx:
             return
 
+        stop = ctx.stopped_by
         event_type = (
-            EventType.RUN_ERRORED if (not completed or interrupted) else EventType.RUN_COMPLETED
+            EventType.RUN_ERRORED
+            if (not completed or interrupted or stop)
+            else EventType.RUN_COMPLETED
         )
-        duration_ms = int((time.time() - ctx.start_time) * 1000)
-        self._safe_emit(
-            event_type,
-            ctx,
-            payload={"duration_ms": duration_ms, "interrupted": interrupted},
-        )
+        payload: Dict[str, Any] = {
+            "duration_ms": int((time.time() - ctx.start_time) * 1000),
+            "interrupted": interrupted,
+        }
+        if stop is not None:
+            # Same fields dt.run() reports for a stop.
+            payload.update(
+                error_type="PolicyViolation",
+                error=str(stop),
+                exit_reason="policy_violation",
+                policy_name=stop.policy_name,
+            )
+        self._safe_emit(event_type, ctx, payload=payload)
 
     # ── Helpers ────────────────────────────────────────────────────────────────
+
+    def _policy_run(self, run_id: str, user_message: str) -> Optional[RunContext]:
+        """The run policies are evaluated on. It mirrors the turn and ships only
+        policy and approval events: the rest this plugin sends itself."""
+        try:
+            run = RunContext(
+                client=self._client,
+                agent_id=self._agent_id,
+                agent_version=self._version,
+                available_tools=self._tools,
+                input_text=user_message,
+                run_id=run_id,
+            )
+            run._reported_types = _REPORTED
+            return run
+        except Exception as exc:
+            logger.warning("Dunetrace: policies are off for this Hermes turn: %s", exc)
+            return None
+
+    def _check(self, ctx: _TurnCtx, record: Callable[[RunContext], None]) -> None:
+        """Record a step on the turn's policy run, keeping any stop it raises.
+
+        Only a policy may refuse a tool. Hermes blocks the call when a hook
+        raises, so anything else has to be contained here."""
+        if ctx.policy_run is None:
+            return
+        try:
+            with ctx.policy_lock:
+                record(ctx.policy_run)
+        except PolicyViolation as exc:
+            ctx.stopped_by = ctx.stopped_by or exc
+            logger.warning("Dunetrace: %s; refusing further Hermes tool calls this turn", exc)
+        except Exception as exc:
+            logger.warning("Dunetrace: policy check failed: %s", exc)
+
+    def _refuse(self, ctx: _TurnCtx, tool_call_id: str, reason: Exception) -> Dict[str, str]:
+        logger.warning("Dunetrace: blocked Hermes tool call: %s", reason)
+        with self._lock:
+            ctx.refused.add(tool_call_id)
+        # Hermes ignores a block with an empty message and runs the tool.
+        return {"action": "block", "message": str(reason) or "Blocked by a Dunetrace policy"}
 
     def _get_ctx(self, turn_id: str) -> Optional[_TurnCtx]:
         with self._lock:
@@ -328,18 +435,29 @@ def register(ctx: Any) -> None:
     at startup with a PluginContext.
 
     Reads config from environment:
-        DUNETRACE_API_URL    — ingest endpoint (default: http://localhost:8001)
+        DUNETRACE_ENDPOINT   — ingest endpoint (default: http://localhost:8001)
+        DUNETRACE_API_URL    — Customer API, for approvals (default: http://localhost:8002)
         DUNETRACE_API_KEY    — API key (default: empty)
         DUNETRACE_AGENT_ID   — agent_id tag (default: "hermes")
+
+    DUNETRACE_API_URL used to mean the ingest endpoint here, unlike everywhere
+    else. Set on its own it is still read that way.
     """
     import os
 
     from dunetrace import Dunetrace
 
-    dt = Dunetrace(
-        endpoint=os.getenv("DUNETRACE_API_URL", "http://localhost:8001"),
-        api_key=os.getenv("DUNETRACE_API_KEY", ""),
-    )
+    endpoint = os.getenv("DUNETRACE_ENDPOINT")
+    legacy = os.getenv("DUNETRACE_API_URL")
+    if not endpoint and not os.getenv("DUNETRACE_DSN"):
+        endpoint = legacy or "http://localhost:8001"
+        if legacy:
+            logger.warning(
+                "Dunetrace: reading DUNETRACE_API_URL as the ingest endpoint. Set "
+                "DUNETRACE_ENDPOINT to it instead, and DUNETRACE_API_URL to the "
+                "Customer API; approvals cannot be granted until then."
+            )
+    dt = Dunetrace(endpoint=endpoint or None, api_key=os.getenv("DUNETRACE_API_KEY") or None)
     agent_id = os.getenv("DUNETRACE_AGENT_ID", "hermes")
     plugin = DunetraceHermesPlugin(dt, agent_id=agent_id)
 

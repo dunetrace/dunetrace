@@ -1796,6 +1796,8 @@ class TestContentEvidenceKeyCoverage:
             "max_arg_length",
             # a classification literal ("declared" | "output_text"), not content
             "failure_source",
+            # tool names from the run's own configuration
+            "declared_tools",
             # the argument's JSON path, not its value
             "arg_path",
             # which of OUR OWN constants matched: _INJECTION_PATTERNS_COMPILED
