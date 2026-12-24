@@ -384,11 +384,16 @@ class TestPolicyEnforcement(unittest.TestCase):
         self._add_stop()
         with self.assertRaises(PolicyViolation):
             with self.dt.run("test-crew"):
-                self.assertIs(self.cb._before_tool(self.ctx), False)
-                self.assertIs(self.cb._before_tool(self.ctx), False)
-                self.assertIs(self.cb._before_llm(LLMCallHookContext()), False)
+                # Asserted after the block: dt.run() would replace a failure
+                # raised in here with the pending PolicyViolation.
+                results = [
+                    self.cb._before_tool(self.ctx),
+                    self.cb._before_tool(self.ctx),
+                    self.cb._before_llm(LLMCallHookContext()),
+                ]
                 # What CrewAI raises out of kickoff() for a blocked LLM call.
                 raise ValueError("LLM call blocked by before_llm_call hook")
+        self.assertEqual(results, [False, False, False])
         errored = [e for e in self.emitted if e.event_type == EventType.RUN_ERRORED]
         self.assertEqual(errored[0].payload["exit_reason"], "policy_violation")
 
@@ -398,9 +403,11 @@ class TestPolicyEnforcement(unittest.TestCase):
         self._add_stop(trigger="error_count")
         with self.assertRaises(PolicyViolation):
             with self.dt.run("test-crew"):
-                self.assertIsNone(self.cb._before_tool(self.ctx))
+                before_tool = self.cb._before_tool(self.ctx)
                 self.cb._after_tool(ToolCallHookContext(tool_name="wire_money", tool_result=None))
-                self.assertIs(self.cb._before_llm(LLMCallHookContext()), False)
+                before_llm = self.cb._before_llm(LLMCallHookContext())
+        self.assertIsNone(before_tool)
+        self.assertIs(before_llm, False)
 
     def test_stop_on_the_final_response_still_fails_the_run(self):
         """Nothing is left to block, so kickoff() returns normally."""
