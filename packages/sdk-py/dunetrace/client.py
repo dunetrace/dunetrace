@@ -789,6 +789,10 @@ class Dunetrace:
         try:
             try:
                 yield ctx
+                # A stop that fired on the framework's last call had nothing left
+                # to block, so the caller's block returned normally.
+                if ctx._stopped_by is not None:
+                    raise ctx._stopped_by
             except Exception as exc:
                 stopped = ctx._stopped_by
                 if stopped is None or isinstance(exc, PolicyViolation):
