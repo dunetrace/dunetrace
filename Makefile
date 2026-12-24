@@ -1,4 +1,4 @@
-.PHONY: up down logs build test test-sdk-py test-sdk-ts test-frameworks test-pg test-schema-parity check-schema-owners verify-boot-order verify-boot-order-existing verify-auth-outage
+.PHONY: up down logs build test test-sdk-py test-sdk-ts test-frameworks test-pg test-pg-alerts test-pg-semantic check-pg-dsn test-schema-parity check-schema-owners verify-boot-order verify-boot-order-existing verify-auth-outage
 
 up:
 	docker compose up -d
@@ -41,9 +41,15 @@ test-frameworks:
 	cd packages/sdk-py && python -m pytest framework_tests/ -v
 
 # Queries `make test` mocks, on a throwaway Postgres: set DUNETRACE_TEST_PG_DSN.
-test-pg:
+test-pg: test-pg-alerts test-pg-semantic
+
+check-pg-dsn:
 	@test -n "$$DUNETRACE_TEST_PG_DSN" || (echo "set DUNETRACE_TEST_PG_DSN to a throwaway database" && exit 1)
+
+test-pg-alerts: check-pg-dsn
 	PYTHONPATH=packages/schemas-py:packages/sdk-py:services/explainer:services/alerts python -m pytest services/alerts/tests/test_rate_queries_pg.py -v
+
+test-pg-semantic: check-pg-dsn
 	PYTHONPATH=packages/schemas-py:packages/sdk-py:services/explainer:services/semantic python -m pytest services/semantic/tests/test_evaluation_retry.py -v
 
 test-mcp:

@@ -1006,7 +1006,7 @@ function _argsRecord(fn: (...args: unknown[]) => unknown, args: unknown[]): Reco
       return { ...only }; // ({ amount, to }) => ...: the object is the arguments
     }
     if (params !== undefined && !/[{[]/.test(params)) {
-      const names = params.split(",").map(s => s.trim().replace(/\s*=.*$/, "").replace(/^\.\.\./, ""));
+      const names = params.split(",").map(s => s.split("=")[0].trim().replace(/^\.\.\./, ""));
       const result: Record<string, unknown> = {};
       names.forEach((name, i) => { if (name) result[name] = args[i]; });
       return result;

@@ -387,7 +387,8 @@ jobs:
         run: make verify-boot-order-existing
       # The queries every other test mocks: alert rates, digests, the semantic
       # retry queue. Their own database, since the script above resets its.
-      - run: pip install -r services/alerts/requirements.txt -r services/semantic/requirements.txt pytest pytest-asyncio
+      # The two services pin different pydantic versions, so install one at a time.
+      - run: pip install -r services/alerts/requirements.txt pytest pytest-asyncio
       - name: Run the tests that need a database
         run: |
           python - <<'EOF'
@@ -397,6 +398,10 @@ jobs:
               await c.execute("CREATE DATABASE query_tests")
           asyncio.run(main())
           EOF
-          make test-pg
+          make test-pg-alerts
+        env:
+          DUNETRACE_TEST_PG_DSN: postgresql://dunetrace:dunetrace@127.0.0.1:5432/query_tests
+      - run: pip install -r services/semantic/requirements.txt
+      - run: make test-pg-semantic
         env:
           DUNETRACE_TEST_PG_DSN: postgresql://dunetrace:dunetrace@127.0.0.1:5432/query_tests
