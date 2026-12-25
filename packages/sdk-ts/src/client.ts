@@ -1,6 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { agentVersion } from "./hash.js";
-import { DunetraceRun } from "./run.js";
+import { DunetraceRun, type PolicyHost } from "./run.js";
+import { httpApprovalApi } from "./approvals.js";
+import {
+  EvaluationRateLimiter,
+  Policy,
+  PolicyEngine,
+  PolicyViolation,
+  isPolicyError,
+  type PolicyOptions,
+} from "./policies.js";
 import { EventBuffer } from "./buffer.js";
 import {
   resultLength as _resultLength,
@@ -14,7 +23,7 @@ import {
   type RedactionSettings,
 } from "./redaction.js";
 import { HttpBatchEmitter, type BatchEmitter } from "./emitters.js";
-import { runStorage as _runStorage, clearRunOpener, getCurrentRun, setRunOpener, type EntryRunHandle } from "./context.js";
+import { httpSuppression, runStorage as _runStorage, clearRunOpener, getCurrentRun, setRunOpener, type EntryRunHandle } from "./context.js";
 import { parseDsn, dsnHost } from "./dsn.js";
 import { registerOwnEndpoint, wrapAnthropicClient, wrapOpenAIClient } from "./auto.js";
 import * as otel from "./otel.js";
@@ -190,6 +199,8 @@ export class Dunetrace {
   private _defaultAgentId: string;
   private _implicitAnnounced = false;
   private _crashRef: WeakRef<Dunetrace> | null = null;
+  private _policies: PolicyHost;
+  private _policySecret: string;
 
   constructor(opts: ClientOptions = {}) {
     // A DSN carries endpoint and key in one value. Explicit options and the
@@ -220,6 +231,14 @@ export class Dunetrace {
     if (base) registerOwnEndpoint(base);
     this._apiKey    = opts.apiKey ?? (process.env.DUNETRACE_API_KEY || dsnKey || "");
     this._emitJson  = opts.emitAsJson ?? false;
+    const apiUrl    = opts.apiUrl ?? (process.env.DUNETRACE_API_URL || "http://localhost:8002");
+    this._policySecret = opts.policySecret ?? process.env.DUNETRACE_POLICY_SECRET ?? "";
+    this._policies  = {
+      engine:      new PolicyEngine(),
+      approvals:   httpApprovalApi(apiUrl.replace(/\/$/, ""), this._apiKey),
+      reporting:   opts.policyEvaluationReporting ?? _envBool("DUNETRACE_POLICY_EVAL_REPORTING", false),
+      rateLimiter: new EvaluationRateLimiter(),
+    };
     this._buffer     = new EventBuffer(opts.bufferSize ?? 10_000);
     this._timeoutMs  = opts.timeoutMs  ?? 5_000;
     // Content caps and redaction (redaction.ts), read by every run's emit hooks.
@@ -290,10 +309,15 @@ export class Dunetrace {
     let result: T;
     try {
       result = await _runStorage.run(run, () => fn(run));
+      run._throwIfStopped(); // a stop nothing has raised yet
     } catch (err) {
-      finish(err);
-      _markRecorded(err);
-      throw err;
+      // An error on the way out of a stopped run must not hide the stop.
+      const stop = isPolicyError(err) ? null : run._stopPending();
+      if (stop) (stop as Error & { cause?: unknown }).cause = err;
+      const thrown = stop ?? err;
+      finish(thrown);
+      _markRecorded(thrown);
+      throw thrown;
     }
     finish();
     return result;
@@ -317,6 +341,7 @@ export class Dunetrace {
     const run     = new DunetraceRun(agentId, version, this, opts.runId);
     run.openedBy  = extra.openedBy ?? null;
     run.implicit  = extra.implicit === true;
+    if (!run.implicit) this._refreshPolicies(agentId);
 
     // A declared run never nests under a guessed one: close the implicit run
     // active in this context first, so the events that follow belong to the
@@ -413,9 +438,18 @@ export class Dunetrace {
             error_type: (err instanceof Error) ? err.name : "Error",
             error:      String(err),
             step_index: run.currentStep(),
+            ...(err instanceof PolicyViolation
+              ? { exit_reason: "policy_violation", policy_name: err.policyName }
+              : {}),
           }),
         }); }, "dt.run");
         return;
+      }
+      if (run.promptAdditions.length > 0) {
+        console.warn(
+          `[dunetrace] an inject_prompt policy fired, but the run ended without reading ${run.promptAdditions.length} ` +
+          "prompt(s), so it had no effect. Call run.popPromptAddition() and add the result to your next LLM call.",
+        );
       }
       _safeEmit(() => { this._emit({
         event_type:    "run.completed",
@@ -577,58 +611,125 @@ export class Dunetrace {
     return n;
   }
 
+  // ── Policies ───────────────────────────────────────────────────────────────
+
+  /**
+   * Add a policy that is checked while runs execute. Throws PolicyConfigError
+   * when it could never fire.
+   *
+   * @example
+   * dt.addPolicy({
+   *   name: "cap tool calls",
+   *   condition: { trigger: "tool_call_count", operator: "gt", value: 20 },
+   *   action: { type: "stop" },
+   * });
+   */
+  addPolicy(opts: PolicyOptions): Policy {
+    const policy = new Policy(opts);
+    this._policies.engine.add(policy);
+    return policy;
+  }
+
+  /** @internal */
+  _policyHost(): PolicyHost { return this._policies; }
+
+  /** Fetch the dashboard's policies for this agent when due. In the background:
+   *  a run never waits for it, and starts on whatever is already loaded. */
+  private _refreshPolicies(agentId: string): void {
+    const base = this._ingestUrl?.replace("/v1/ingest", "");
+    if (!base) return;
+    void this._policies.engine.refresh(agentId, this._policySecret, () =>
+      httpSuppression.run(true, async () => {
+        const resp = await fetch(`${base}/v1/policies?agent_id=${encodeURIComponent(agentId)}`, {
+          headers: {
+            Accept: "application/json",
+            ...(this._apiKey ? { Authorization: `Bearer ${this._apiKey}` } : {}),
+          },
+          signal: AbortSignal.timeout(3_000),
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        return resp.text();
+      }));
+  }
+
   // ── Tool wrapper ───────────────────────────────────────────────────────────
 
   /**
    * Wrap a function to auto-emit tool.called / tool.responded around each call.
    * No-op when called outside a dt.run() context — the function still runs.
    *
+   * Policies are checked before the function runs: PolicyViolation or
+   * ApprovalDenied means it did not run. Waiting for an approval needs an
+   * `async` function; a synchronous one is refused when a policy gates it.
+   *
    * @example
    * const search = dt.tool(webSearch);
    * const search = dt.tool(webSearch, "web_search");
    * const search = dt.tool(async (q: string) => fetchResults(q), "search");
    */
-  tool<T extends (...args: unknown[]) => unknown>(fn: T, name?: string): T {
+  // `any`: with `unknown`, a function with a typed parameter does not type-check.
+  tool<T extends (...args: any[]) => unknown>(fn: T, name?: string): T {
     const toolName = name ?? fn.name ?? "tool";
-    const isAsync  = fn.constructor.name === "AsyncFunction";
 
     // Every emission goes through _safeEmit. Instrumentation wraps a function the
     // host application depends on: a tool argument JSON cannot serialise (an ORM
     // entity, an Express req/res, a DB client, a BigInt), or any other defect in
     // our own event path, must never turn a working call into a failed one. The
-    // tool.called emit in particular sat OUTSIDE the try below, so anything it
-    // threw propagated to the caller before the tool body had even run.
-    if (isAsync) {
+    // exceptions are the two errors a policy raises on purpose.
+    const called = (run: DunetraceRun, args: Record<string, unknown>): void =>
+      _safeEmit(() => { run._recordToolCall(toolName, args); }, "dt.tool");
+    const succeeded = (run: DunetraceRun, t0: number, result: unknown): void =>
+      _safeEmit(() => { run.toolResponded(toolName, true, _resultLength(result), Date.now() - t0, undefined, _resultText(result)); }, "dt.tool");
+    const failed = (run: DunetraceRun, t0: number, err: unknown): void =>
+      _safeEmit(() => { run.toolResponded(toolName, false, 0, Date.now() - t0, String(err)); }, "dt.tool");
+
+    if (fn.constructor.name === "AsyncFunction") {
       const wrapper = async (...args: Parameters<T>): Promise<unknown> => {
         const run = _runStorage.getStore();
-        if (run) _safeEmit(() => { run.toolCalled(toolName, _argsRecord(fn, args)); }, "dt.tool");
+        if (!run) return fn(...args);
+        const record = _argsRecord(fn, args);
+        called(run, record);
+        await run._awaitApproval(toolName, record);
         const t0 = Date.now();
+        let result: unknown;
         try {
-          const result = await (fn as (...a: unknown[]) => Promise<unknown>)(...args);
-          if (run) _safeEmit(() => { run.toolResponded(toolName, true, _resultLength(result), Date.now() - t0, undefined, _resultText(result)); }, "dt.tool");
-          return result;
+          result = await fn(...args);
         } catch (err) {
-          if (run) _safeEmit(() => { run.toolResponded(toolName, false, 0, Date.now() - t0, String(err)); }, "dt.tool");
+          failed(run, t0, err);
           throw err;
         }
-      };
-      return wrapper as unknown as T;
-    } else {
-      const wrapper = (...args: Parameters<T>): unknown => {
-        const run = _runStorage.getStore();
-        if (run) _safeEmit(() => { run.toolCalled(toolName, _argsRecord(fn, args)); }, "dt.tool");
-        const t0 = Date.now();
-        try {
-          const result = (fn as (...a: unknown[]) => unknown)(...args);
-          if (run) _safeEmit(() => { run.toolResponded(toolName, true, _resultLength(result), Date.now() - t0, undefined, _resultText(result)); }, "dt.tool");
-          return result;
-        } catch (err) {
-          if (run) _safeEmit(() => { run.toolResponded(toolName, false, 0, Date.now() - t0, String(err)); }, "dt.tool");
-          throw err;
-        }
+        succeeded(run, t0, result);
+        return result;
       };
       return wrapper as unknown as T;
     }
+    const wrapper = (...args: Parameters<T>): unknown => {
+      const run = _runStorage.getStore();
+      if (!run) return fn(...args);
+      const record = _argsRecord(fn, args);
+      called(run, record);
+      run._refuseIfGated(toolName, record);
+      const t0 = Date.now();
+      let result: unknown;
+      try {
+        result = fn(...args);
+      } catch (err) {
+        failed(run, t0, err);
+        throw err;
+      }
+      // Not declared async, but it returned a promise: its outcome is not known yet.
+      // Watch it from the side: the caller keeps the object the function returned.
+      if (result instanceof Promise) {
+        result.then(
+          (value) => run._deferStop(() => succeeded(run, t0, value)),
+          (err) => run._deferStop(() => failed(run, t0, err)),
+        );
+      } else {
+        succeeded(run, t0, result);
+      }
+      return result;
+    };
+    return wrapper as unknown as T;
   }
 
   // ── Agent wrapper ──────────────────────────────────────────────────────────
@@ -895,18 +996,23 @@ export class Dunetrace {
   }
 }
 
+/** Arguments by parameter name, read from the function's source where it can be. */
 function _argsRecord(fn: (...args: unknown[]) => unknown, args: unknown[]): Record<string, unknown> {
-  // Best-effort: use parameter names from function source if available
+  const only = args.length === 1 ? args[0] : undefined;
   try {
-    const match = fn.toString().match(/^[^(]*\(([^)]*)\)/);
-    if (match) {
-      const names = match[1].split(",").map(s => s.trim().replace(/=.*$/, "").replace(/^\.\.\./, ""));
+    const src = fn.toString();
+    const params = /^(?:async\s+)?([\w$]+)\s*=>/.exec(src)?.[1] ?? /^[^(]*\(([^)]*)\)/.exec(src)?.[1];
+    if (params !== undefined && /^\s*\{/.test(params) && typeof only === "object" && only !== null) {
+      return { ...only }; // ({ amount, to }) => ...: the object is the arguments
+    }
+    if (params !== undefined && !/[{[]/.test(params)) {
+      const names = params.split(",").map(s => s.split("=")[0].trim().replace(/^\.\.\./, ""));
       const result: Record<string, unknown> = {};
       names.forEach((name, i) => { if (name) result[name] = args[i]; });
       return result;
     }
   } catch {
-    // ignore
+    // fall through to positional names
   }
   return Object.fromEntries(args.map((v, i) => [`arg${i}`, v]));
 }

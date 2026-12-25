@@ -28,7 +28,7 @@ _MAX_TOKENS = 4096
 
 
 async def generate_real_file_content(
-    root_cause: str, fix_content: str, file_path: str, current_content: str
+    root_cause: str, fix_content: str, file_path: str, current_content: str, *, org_id: str
 ) -> str | None:
     """Returns the corrected full file content, or None if the LLM call
     fails, isn't configured, or returns something unusable (empty, or
@@ -58,7 +58,9 @@ async def generate_real_file_content(
 
     raw = ""
     try:
-        raw = await llm_provider.complete(system, user_prompt, max_tokens=_MAX_TOKENS)
+        raw = await llm_provider.complete(
+            system, user_prompt, max_tokens=_MAX_TOKENS, org_id=org_id
+        )
     except Exception as exc:
         logger.warning("generate_real_file_content LLM call failed: %s", exc)
         return None

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dunetrace"
-version = "0.6.2"
+version = "0.6.3"
 description = "The runtime reliability layer for AI agents."
 readme = "README.md"
 license = {text = "Apache-2.0"}

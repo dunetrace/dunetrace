@@ -300,6 +300,15 @@ default:
       threshold: 1
       window_runs: 1
 
+  undeclared_tool_call:
+    # Shadow by default. Fires on a call the framework answered with "no such
+    # tool", when the name is not in the run's declared tools either.
+    min_calls: 1           # raise to ignore a single slip the agent recovered from
+    alert_policy:
+      mode: immediate
+      threshold: 1
+      window_runs: 1
+
   retrieved_content_injection:
     case_sensitive: false
     detect_behavior_deviation: true

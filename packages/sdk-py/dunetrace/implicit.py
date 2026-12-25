@@ -319,8 +319,40 @@ def _last_activity(handle: _Handle) -> float:
     return handle.opened_at
 
 
-def resolve_run(client: "Optional[Dunetrace]", opened_by: str) -> "Optional[RunContext]":
+def last_user_text(messages: Any) -> str:
+    """Text of the last user message in a provider's ``messages``, or "".
+
+    Reads the shapes the patched clients accept: dicts or typed objects, with
+    ``content`` a string or a list of blocks. Blocks without text (images, tool
+    results) are skipped, and so is a user message made only of those."""
+
+    def field(obj, name):
+        return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+
+    try:
+        for message in reversed(list(messages or [])):
+            if field(message, "role") != "user":
+                continue
+            content = field(message, "content")
+            if isinstance(content, str):
+                text = content
+            else:
+                parts = [b if isinstance(b, str) else field(b, "text") for b in content or []]
+                text = "\n".join(p for p in parts if isinstance(p, str))
+            if text.strip():
+                return text
+    except Exception:
+        logger.debug("Dunetrace: could not read the user message", exc_info=True)
+    return ""
+
+
+def resolve_run(
+    client: "Optional[Dunetrace]", opened_by: str, messages: Any = None
+) -> "Optional[RunContext]":
     """The run a patched LLM call should attach to.
+
+    ``messages`` is what the call sends: when it opens a request's run, its last
+    user message becomes that run's user input.
 
     The active run wins. A closed implicit run left in the context variable
     counts as none. With no run and a client that allows implicit runs, one is
@@ -335,7 +367,7 @@ def resolve_run(client: "Optional[Dunetrace]", opened_by: str) -> "Optional[RunC
     # copied context (a sync endpoint on a thread pool).
     pending = _pending_entry.get()
     if pending is not None:
-        return _open_pending(pending)
+        return _open_pending(pending, messages)
     if client is None:
         return None
     manager = getattr(client, "_implicit", None)
@@ -344,12 +376,16 @@ def resolve_run(client: "Optional[Dunetrace]", opened_by: str) -> "Optional[RunC
     return manager.open(opened_by)
 
 
-def _open_pending(pending) -> "Optional[RunContext]":
+def _open_pending(pending, messages: Any = None) -> "Optional[RunContext]":
     if pending.ctx is not None:
         return None if getattr(pending.ctx, "_closed", False) else pending.ctx
     try:
         cm = pending.client.run(
-            pending.agent_id, user_input=pending.user_input, _opened_by=pending.opened_by
+            pending.agent_id,
+            # "POST /chat" says nothing about what the user asked, and detectors
+            # compare tool arguments and answers against this text.
+            user_input=last_user_text(messages) or pending.user_input,
+            _opened_by=pending.opened_by,
         )
         ctx = cm.__enter__()
     except Exception:

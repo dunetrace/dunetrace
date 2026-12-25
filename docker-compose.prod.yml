@@ -30,9 +30,8 @@
 #     api:8002 and serves the dashboard from /; give its /api/ location a
 #     trailing slash on proxy_pass so the prefix is stripped, and TLS is on
 #     you). Serve the dashboard and the API from the SAME origin, path-based
-#     as that config does: in prod mode the customer API only allows CORS
-#     from https://app.dunetrace.io, so a dashboard on one hostname calling
-#     an API on another fails in the browser.
+#     as that config does. A dashboard on another hostname has to be listed
+#     in CORS_ORIGINS, or its API calls fail in the browser.
 #
 #   * needs the dashboard pointed at the proxied API: `const API` at the top
 #     of the <script> in dashboard/mission-control.html is

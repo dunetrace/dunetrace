@@ -50,6 +50,9 @@ from semantic_svc.evaluators.run_extract import build_evaluation_input
 from semantic_svc.evaluators.conversation_extract import build_conversation_evaluation_input
 from semantic_svc.grouping import root_cause_hash
 from semantic_svc.db import (
+    MAX_EVALUATION_ATTEMPTS,
+    claim_due_evaluations,
+    clear_evaluation_failure,
     close_pool,
     consume_budget,
     consume_org_conversation_quota,
@@ -69,6 +72,7 @@ from semantic_svc.db import (
     init_pool,
     log_semantic_evaluation,
     mark_run_processed,
+    record_evaluation_failure,
     record_signal_group_membership,
     write_quota_exceeded_signal,
     write_semantic_signal,
@@ -465,6 +469,7 @@ async def _run_evaluators(
     org_id: str,
     evaluator_names: list[str] | None,
     events: list[dict] | None = None,
+    attempt: int = 1,
 ) -> int:
     """Runs the configured evaluators (or all of them, if the agent has no
     override) against the run's reconstructed content. For each evaluator
@@ -499,10 +504,33 @@ async def _run_evaluators(
         # retry pays for them a second time.
         try:
             result = await _observed_evaluate(evaluator, run, settings.SEMANTIC_LLM_PROVIDER)
-        except Exception:
+        except Exception as exc:
             _M_FAILURES.labels(where="evaluator").inc()
-            logger.exception("Evaluator %s failed for run %s — skipping it", name, run_id)
+            if attempt >= MAX_EVALUATION_ATTEMPTS:
+                _M_FAILURES.labels(where="evaluator_exhausted").inc()
+                logger.exception(
+                    "Evaluator %s failed for run %s on its last attempt (%d) — this run "
+                    "has no verdict from it",
+                    name,
+                    run_id,
+                    attempt,
+                )
+            else:
+                logger.exception("Evaluator %s failed for run %s — will retry", name, run_id)
+            # The run is already marked processed: this row is the only thing
+            # that brings anyone back to it.
+            try:
+                await record_evaluation_failure(
+                    org_id, run_id, agent_id, agent_version, name, f"{type(exc).__name__}: {exc}"
+                )
+            except Exception:
+                _M_FAILURES.labels(where="write").inc()
+                logger.exception("Could not queue a retry of %s for run %s", name, run_id)
             continue
+        if attempt > 1:
+            # Before the result is written: the evaluator has answered and been
+            # paid for, and a write failure below must not buy it again.
+            await clear_evaluation_failure(org_id, run_id, name)
         # The evaluator has been paid for; what follows is DB writes. Contained
         # so a write failure costs this finding, not the run's other
         # evaluators (each billable too) or, through poll_once's gather, the
@@ -810,12 +838,14 @@ async def process_run(
                 org_id, agent_id, agent_version, run_id, month, "agent_budget", budget_monthly
             )
 
-    # Recorded before any evaluator runs, so evaluation is at most once per
-    # run. Quota is already spent and every evaluator is a paid LLM call;
+    # Recorded before any evaluator runs, so an evaluator that answers is paid
+    # for at most once per run. Quota is already spent and every evaluator is a paid LLM call;
     # recording the decision last meant any failure on the way (a write error,
     # a crash, a restart mid-batch) left the run unrecorded, and the next poll
     # charged quota and ran every evaluator again, writing duplicate signals.
-    # A run whose evaluation dies part way now loses those findings instead.
+    # A run whose processing dies part way loses those findings instead. An
+    # evaluator call that fails is different: nothing was judged, so it is
+    # queued and retried on its own (_retry_failed_evaluations).
     await mark_run_processed(run_id, agent_id, agent_version, org_id, sampled, reason)
 
     signals_written = 0
@@ -839,21 +869,63 @@ async def process_run(
     return sampled, signals_written
 
 
+# Per poll. Retries share threads with new runs, so a backlog left by an outage
+# is worked off gradually.
+_RETRY_BATCH_SIZE = 20
+
+
+async def _retry_evaluation(row: dict) -> int:
+    """Isolated per row: claiming already spent an attempt on every row in the
+    batch, so one that fails must not cost the others theirs."""
+    try:
+        return await _run_evaluators(
+            row["run_id"],
+            row["agent_id"],
+            row["agent_version"],
+            row["org_id"],
+            [row["evaluator"]],
+            attempt=row["attempts"],
+        )
+    except Exception:
+        _M_FAILURES.labels(where="retry").inc()
+        logger.exception("Retrying %s failed for run %s", row["evaluator"], row["run_id"])
+        return 0
+
+
+async def _retry_failed_evaluations() -> int:
+    """Re-run evaluators whose call failed earlier. Returns signals written.
+
+    No quota is charged: the unit was spent when the run was sampled, and it
+    bought nothing."""
+    try:
+        due = await claim_due_evaluations(min(_RETRY_BATCH_SIZE, settings.BATCH_SIZE))
+    except Exception:
+        # New runs matter more than old retries.
+        _M_FAILURES.labels(where="retry").inc()
+        logger.exception("Could not read the retry queue")
+        return 0
+    return sum(await asyncio.gather(*[_retry_evaluation(row) for row in due]))
+
+
 async def poll_once() -> tuple[int, int, int]:
     """Returns (runs_seen, runs_sampled, signals_written)."""
     runs = await fetch_unevaluated_runs(
         limit=settings.BATCH_SIZE, structural_wait_secs=settings.STRUCTURAL_WAIT_SECS
     )
     _M_BACKLOG.set(len(runs))
-    if not runs:
-        return 0, 0, 0
-
     # return_exceptions: one run's failure is that run's, not the batch's.
     # Without it the first exception propagated out of poll_once while the
     # other runs' tasks carried on, and their results were never counted.
-    outcomes = await asyncio.gather(
-        *[process_run(r["run_id"], r["agent_id"], r["agent_version"], r["org_id"]) for r in runs],
-        return_exceptions=True,
+    # Retries run alongside, so an old failure never holds up a new run.
+    retried_signals, outcomes = await asyncio.gather(
+        _retry_failed_evaluations(),
+        asyncio.gather(
+            *[
+                process_run(r["run_id"], r["agent_id"], r["agent_version"], r["org_id"])
+                for r in runs
+            ],
+            return_exceptions=True,
+        ),
     )
     results = []
     for r, outcome in zip(runs, outcomes):
@@ -870,7 +942,7 @@ async def poll_once() -> tuple[int, int, int]:
             continue
         results.append(outcome)
     sampled_count = sum(1 for sampled, _ in results if sampled)
-    signals_count = sum(count for _, count in results)
+    signals_count = retried_signals + sum(count for _, count in results)
     _M_PROCESSED.labels(result="sampled").inc(sampled_count)
     _M_PROCESSED.labels(result="skipped").inc(len(results) - sampled_count)
     return len(runs), sampled_count, signals_count

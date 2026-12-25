@@ -281,7 +281,11 @@ harder half, where it ends, for code that never calls Dunetrace.
    it calls a model, so health checks, static files and preflights produce no
    runs. If you already added `DunetraceASGIMiddleware` / `DunetraceWSGIMiddleware`
    by hand, the auto-installed boundary steps aside and your run is used: one run
-   per request, never two. The run's `agent_id` is what you configured
+   per request, never two. The run's user input is the last user message of that
+   first LLM call (since 0.6.3; before that it was only `POST /chat`). It is sent
+   as written: `redact` covers tool arguments only. To keep it out, add
+   `DunetraceASGIMiddleware` yourself without `user_input=`, and the run carries
+   just the request line. The run's `agent_id` is what you configured
    (`dt.init(agent_id=...)`, `DUNETRACE_AGENT_ID`); a framework name (a FastAPI
    `title`, a LangGraph graph `name`) is used only when nothing was configured,
    and default names ("FastAPI", Flask's import name) never are.

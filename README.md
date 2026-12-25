@@ -131,7 +131,7 @@ voice) → [examples index](examples/README.md). Deploying beyond localhost →
 | | Pillar | What it does |
 |---|---|---|
 | 1 | **Sessions & Events** | Every run, every tool call, every LLM exchange: the raw data everything else is built on |
-| 2 | **Structural Detection** | 37 zero-LLM detectors (33 of them in-path, sub-500μs per hook), the always-on first line → [Detectors](#detectors) |
+| 2 | **Structural Detection** | 38 zero-LLM detectors (34 of them in-path, sub-500μs per hook), the always-on first line → [Detectors](#detectors) |
 | 3 | **Semantic Evaluation** | LLM-based judgment (hallucination, task completion, cross-turn frustration), post-hoc, sampling-based, opt-in → [Semantic evaluation](#semantic-evaluation) |
 | 4 | **Runtime Prevention** | Policies that stop, redirect, or downgrade a run *while it's happening*, which no tracer offers → [Policies](#policies) |
 | 5 | **Root Cause & Fix** | Native root-cause analysis, auto-applied policy fixes, or a one-click draft PR → [Diagnose & fix](#diagnose--fix) |
@@ -140,7 +140,7 @@ voice) → [examples index](examples/README.md). Deploying beyond localhost →
 
 ## Detectors
 
-37 detectors run on every completed run, with no configuration and no LLM. A few of the main ones:
+38 detectors run on every completed run, with no configuration and no LLM. A few of the main ones:
 
 | Signal | What it catches |
 |---|---|
@@ -154,7 +154,7 @@ voice) → [examples index](examples/README.md). Deploying beyond localhost →
 | `SILENT_TRUNCATION` | A response was truncated and the agent used it without retrying |
 | `MODEL_FALLBACK_DRIFT` | The run silently switched to a weaker model (e.g. under rate limiting) |
 
-Each alert carries what fired, why it matters, a concrete fix, and rate context (first occurrence / recurring / systemic). → [docs/detectors.md](docs/detectors.md) for all 37
+Each alert carries what fired, why it matters, a concrete fix, and rate context (first occurrence / recurring / systemic). → [docs/detectors.md](docs/detectors.md) for all 38
 
 - **Multi-agent**: nested `dt.run()` calls auto-link into a delegation graph that `DELEGATION_LOOP` and `HANDOFF_CONTEXT_LOSS` read → [docs/multi-agent.md](docs/multi-agent.md)
 - **Agent memory**: instrument memory writes/reads and `MEMORY_POISONING` flags adversarial content persisted into them → [docs/memory.md](docs/memory.md)

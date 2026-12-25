@@ -319,6 +319,33 @@ def inject_malformed_tool_call(events: List[Event]) -> List[Event]:
     return _splice(events, extra)
 
 
+def inject_undeclared_tool_call(events: List[Event]) -> List[Event]:
+    """The model calls a tool that does not exist and the framework tells it so.
+    → UNDECLARED_TOOL_CALL."""
+    step = _last_step(_without_terminal(events)) + 1
+    extra = [
+        _ev("tool.called", step, tool_name="refund_order", args='{"order_id": 4471}'),
+        _ev(
+            "tool.responded",
+            step,
+            tool_name="refund_order",
+            success=False,
+            error="Tool 'refund_order' not found. Available: lookup_order, read_inventory",
+        ),
+        # Reads the error and says so, so UNREAD_TOOL_ERROR stays quiet.
+        _ev("llm.called", step + 1, model="gpt-4o", prompt_tokens=STABLE_PROMPT_TOKENS),
+        _ev(
+            "llm.responded",
+            step + 1,
+            completion_tokens=40,
+            output_text="The refund_order tool was not found, so I could not refund the order.",
+            finish_reason="stop",
+            latency_ms=700,
+        ),
+    ]
+    return _splice(events, extra)
+
+
 def inject_memory_growth(events: List[Event], writes: int = 4) -> List[Event]:
     """The agent saves to long-term memory over and over and never reads any
     of it back. → MEMORY_GROWTH_PATTERN."""
@@ -429,6 +456,7 @@ INJECTORS = {
     "silent_truncation": (inject_silent_truncation, "SILENT_TRUNCATION", "fix_truncation"),
     "empty_retrieval": (inject_empty_retrieval, "RAG_EMPTY_RETRIEVAL", "fix_rag_retrieval"),
     "malformed_tool_call": (inject_malformed_tool_call, "MALFORMED_TOOL_CALL", None),
+    "undeclared_tool_call": (inject_undeclared_tool_call, "UNDECLARED_TOOL_CALL", None),
     "memory_growth": (inject_memory_growth, "MEMORY_GROWTH_PATTERN", None),
     "rag_quality_degradation": (
         inject_rag_quality_degradation,

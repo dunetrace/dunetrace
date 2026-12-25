@@ -1,0 +1,7 @@
+# Fake keys (dt_live_abc123...) in packages/sdk-py/tests/test_auth_headers.py, committed
+# before the `# gitleaks:allow` convention. Listed one by one so nothing else is excused.
+da9ac594f3f01c35ead53ecf39806b0da8d8dd0c:packages/sdk-py/tests/test_auth_headers.py:generic-api-key:40
+da9ac594f3f01c35ead53ecf39806b0da8d8dd0c:packages/sdk-py/tests/test_auth_headers.py:generic-api-key:50
+da9ac594f3f01c35ead53ecf39806b0da8d8dd0c:packages/sdk-py/tests/test_auth_headers.py:generic-api-key:61
+da9ac594f3f01c35ead53ecf39806b0da8d8dd0c:packages/sdk-py/tests/test_auth_headers.py:generic-api-key:82
+da9ac594f3f01c35ead53ecf39806b0da8d8dd0c:packages/sdk-py/tests/test_auth_headers.py:generic-api-key:95

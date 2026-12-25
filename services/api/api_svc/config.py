@@ -49,6 +49,13 @@ class Settings:
     # this file (AUTH_MODE alone drives is_dev). Same default as ingest_svc.
     ENV: str = os.getenv("ENV", "dev")
 
+    # Browser origins allowed to call this API when AUTH_MODE is not dev, comma
+    # separated. Empty means same-origin only, which is what the reverse-proxy
+    # setup in infra/nginx.conf needs. Dev mode allows any origin.
+    CORS_ORIGINS: list[str] = [
+        o.strip().rstrip("/") for o in os.getenv("CORS_ORIGINS", "").split(",") if o.strip()
+    ]
+
     # Trusted-upstream bypass — mirrors ingest_svc's INTERNAL_TOKEN. When set, requests
     # carrying a matching x-internal-token header skip this service's own api_keys
     # lookup and take customer identity from x-customer-id instead. Empty by default
@@ -59,6 +66,11 @@ class Settings:
     # not caller-set: key creation is self-service, so letting the request body
     # choose this made the quota self-granting.
     DEFAULT_KEY_RATE_LIMIT_RPM: int = int(os.getenv("DEFAULT_KEY_RATE_LIMIT_RPM", "600"))
+    # Ceiling on this service's own LLM calls, per org and per API process. The
+    # endpoints behind them accept an ordinary ingest key, so without one any
+    # agent can spend the operator's LLM budget. 0 disables. See llm_budget.py.
+    API_LLM_RATE_LIMIT_RPM: int = int(os.getenv("API_LLM_RATE_LIMIT_RPM", "20"))
+    API_LLM_DAILY_LIMIT: int = int(os.getenv("API_LLM_DAILY_LIMIT", "500"))
     PAGE_SIZE_DEFAULT: int = int(os.getenv("PAGE_SIZE_DEFAULT", "50"))
     PAGE_SIZE_MAX: int = int(os.getenv("PAGE_SIZE_MAX", "500"))
 

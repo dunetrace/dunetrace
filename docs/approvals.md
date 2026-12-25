@@ -133,6 +133,10 @@ deciding human wrote (see [Decision notes](#4-decision-notes) below);
   catch: the tool is skipped, the model is told it was blocked, and the crew
   carries on. The human's note is on the `approval.denied` event.
 
+- **TypeScript** cannot block a thread, so only `async` tools can wait. A
+  synchronous tool under a gate throws `ApprovalDenied` with status `"error"`.
+  See [the TypeScript guide](integrate-typescript-agent.md#policies-and-approvals).
+
 Each invocation is approved independently — approval is a **per-call** gate, not
 once-per-run. Two calls to a guarded tool require two approvals.
 

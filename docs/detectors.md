@@ -1,18 +1,18 @@
 # Detectors
 
-Dunetrace runs 37 structural detectors against every completed agent run. All of
+Dunetrace runs 38 structural detectors against every completed agent run. All of
 them are listed in the table below; the newest get a full write-up in
 [Additional detectors](#additional-detectors). All thresholds are configurable
 i.e. no code changes required.
 
 > **"Tier 1" means structural.** Tier 1 is this page — zero-LLM, always-on.
 > Tier 2 is the [semantic evaluation](semantic-evaluation.md) layer. Don't confuse
-> the tier with the SDK constant `TIER1_DETECTORS`, which holds the **33**
+> the tier with the SDK constant `TIER1_DETECTORS`, which holds the **34**
 > detectors the SDK can evaluate during runtime event collection. Of the other
 > four, three (`PROMPT_INJECTION_SIGNAL`, `HANDOFF_CONTEXT_LOSS`, `DELEGATION_LOOP`)
 > need raw input or a second run's data and are handled separately, and
 > `MEMORY_GROWTH_PATTERN` compares whole-run totals, so it is server-side only by
-> design. The detector worker runs all 37 regardless — see
+> design. The detector worker runs all 38 regardless — see
 > [architecture.md](architecture.md#detection-two-independent-paths).
 
 **This page is structural detectors only.** Structural detectors are
@@ -70,6 +70,7 @@ Semantic findings never trigger a policy — see
 | `UNREAD_TOOL_ERROR` | Tool failed, agent's next action doesn't acknowledge it | MEDIUM/HIGH |
 | `TOOL_ARGUMENT_FABRICATION` | Tool call argument references an entity not present anywhere in prior context | HIGH/CRITICAL |
 | `MALFORMED_TOOL_CALL` | Tool args look like JSON but cannot be parsed as strict JSON | HIGH |
+| `UNDECLARED_TOOL_CALL` | Agent called a tool that does not exist | MEDIUM |
 | `RETRIEVED_CONTENT_INJECTION` | Retrieved or fetched content contains text directed at the agent as an instruction | HIGH/CRITICAL |
 | `HANDOFF_CONTEXT_LOSS` | Multi-agent handoff loses a large chunk of the parent agent's context | HIGH |
 | `AGENT_HANDOFF_FAILURE` | A handoff-named tool call fails or returns an empty/insufficient payload | HIGH |
@@ -226,9 +227,9 @@ docker compose restart detector ingest
 
 Every signal is stored with a `shadow` flag. The alerts worker only delivers signals where `shadow = false`.
 
-Most built-in detectors are live (`shadow = false`). Seven are not:
+Most built-in detectors are live (`shadow = false`). Eight are not:
 `INSTRUMENTATION_DEGRADED`, `OVERSIZED_TOOL_ARGUMENTS`,
-`SCATTERSHOT_TOOL_USE`, `UNRESOLVED_AMBIGUITY`, `RAG_QUALITY_DEGRADATION`, `MALFORMED_TOOL_CALL` and `MEMORY_GROWTH_PATTERN` remain shadowed by default
+`SCATTERSHOT_TOOL_USE`, `UNRESOLVED_AMBIGUITY`, `RAG_QUALITY_DEGRADATION`, `MALFORMED_TOOL_CALL`, `UNDECLARED_TOOL_CALL` and `MEMORY_GROWTH_PATTERN` remain shadowed by default
 until their precision is checked against real traffic. A new built-in detector should be added to
 `_DETECTOR_CLASSES`, and only added to `LIVE_DETECTORS` in
 `packages/schemas-py/dunetrace_schemas/detector_status.py` once validated; leaving it out of
@@ -786,6 +787,39 @@ For each tool call, in step order: if `args` opens like JSON (an object starting
 
 ---
 
+### UNDECLARED_TOOL_CALL
+
+#### What it catches
+
+The model invents a tool: it calls a name that nothing implements, is told so, and carries on. The usual cause is a prompt that still mentions a renamed or removed tool.
+
+#### Signal
+
+A call fires when both are true:
+
+1. The reply to it, its error or the text handed back to the model, says that tool does not exist: `Tool 'x' not found`, `Unknown tool: x`, `x is not a valid tool`. The message has to be about the called name, so `Tool read_file failed: file not found` does not count.
+2. The name is not among the run's declared tools (`tools=` on `dt.run()`), compared ignoring case, spaces, dashes and dots.
+
+A name that is merely missing from the declaration does not fire: that is usually a real tool nobody listed. A run with no declared tools can still fire, at confidence 0.8 instead of 0.9. Fires once per run, listing every invented name.
+
+```yaml
+undeclared_tool_call:
+  min_calls: 1   # raise to ignore a single slip the agent recovered from
+```
+
+#### Severity and rollout
+
+**MEDIUM · Shadow by default.** Agents often recover from one bad name.
+
+**What it cannot see.** Some frameworks reject an unknown name before any tool hook runs (LangGraph's `ToolNode`, the OpenAI Agents SDK). Dunetrace then records no tool call, and this detector stays quiet. It works where the loop reports the call: a hand-written loop, or `run.tool_called()` before dispatch.
+
+#### Related detectors
+
+- `MALFORMED_TOOL_CALL`: the tool exists, its arguments do not parse.
+- `TOOL_ARGUMENT_FABRICATION`: the tool exists, its arguments were made up.
+
+---
+
 ### RETRIEVED_CONTENT_INJECTION
 
 #### What it catches
@@ -1327,7 +1361,7 @@ The detector worker polls Postgres every 5 seconds for completed or stalled runs
 1. Fetches all events for that run from the `events` table
 2. Replays them into a `RunState` (tool calls, LLM calls, retrievals, durations)
 3. Fetches per-agent P75 baselines from run history in parallel (step count, tool latency, LLM latency, token growth, LLM:tool ratio, total tokens, session duration) and attaches them to the `RunState`
-4. Runs all 37 structural detectors against the `RunState`, plus any active custom detectors and any detectors from packs this org has enabled
+4. Runs all 38 structural detectors against the `RunState`, plus any active custom detectors and any detectors from packs this org has enabled
 5. Applies confidence boosting: co-occurrence multiplier + hard overrides
 6. Writes any triggered `FailureSignal` rows to `failure_signals`
 7. Marks the run as processed in `processed_runs`

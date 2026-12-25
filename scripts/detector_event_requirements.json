@@ -290,6 +290,16 @@
       "enriches": [],
       "why": "Checks JSON-shaped ToolCall.args values and fires when strict JSON parsing fails."
     },
+    "UNDECLARED_TOOL_CALL": {
+      "requires": [
+        "tool"
+      ],
+      "enriches": [
+        "tool.output",
+        "declared_tools"
+      ],
+      "why": "Reads each ToolCall's error (or output, when the failure was handed back as text) for a no-such-tool reply naming the call. run.started's tools list only removes declared names and raises confidence; without it the detector still fires."
+    },
     "RETRIEVED_CONTENT_INJECTION": {
       "requires": [
         [

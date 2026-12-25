@@ -83,6 +83,7 @@ BUILTIN_DETECTOR_KEYS: frozenset[str] = frozenset(
         "unread_tool_error",
         "tool_argument_fabrication",
         "malformed_tool_call",
+        "undeclared_tool_call",
         "retrieved_content_injection",
         "agent_handoff_failure",
         "handoff_context_loss",
@@ -119,6 +120,7 @@ _PARAM_MAP: dict[str, dict[str, str]] = {
     "rag_empty_retrieval": {"min_score": "MIN_SCORE", "min_results": "MIN_RESULTS"},
     "excessive_retrieval": {"max_retrievals": "MAX_RETRIEVALS"},
     "malformed_tool_call": {"max_args_chars": "MAX_ARGS_CHARS"},
+    "undeclared_tool_call": {"min_calls": "MIN_CALLS"},
     "rag_quality_degradation": {
         "min_retrievals": "MIN_RETRIEVALS",
         "drop_threshold": "DROP_THRESHOLD",

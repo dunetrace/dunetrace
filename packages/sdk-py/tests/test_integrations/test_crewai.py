@@ -352,6 +352,19 @@ class TestPolicyEnforcement(unittest.TestCase):
         with self.dt.run("test-crew"):
             self.assertIsNone(self.cb._before_tool(self.ctx))
 
+    def test_a_stop_that_fires_during_the_wait_still_blocks(self):
+        from dunetrace.policies import PolicyViolation
+
+        self.dt._policy_engine.add(_approval_policy())
+        with self.assertRaises(PolicyViolation), self.dt.run("test-crew") as run:
+
+            def decide(_):
+                run._stopped_by = PolicyViolation("cap", {"type": "stop"})
+                return {"status": "granted"}
+
+            self.dt._get_approval.side_effect = decide
+            self.assertIs(self.cb._before_tool(self.ctx), False)
+
     def test_unreachable_approval_api_blocks_the_tool(self):
         self.dt._policy_engine.add(_approval_policy())
         self.dt._create_approval_request.side_effect = OSError("connection refused")

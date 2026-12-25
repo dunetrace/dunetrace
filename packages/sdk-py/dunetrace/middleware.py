@@ -22,6 +22,17 @@ WSGI (Flask / Django)::
 
     app.wsgi_app = DunetraceWSGIMiddleware(app.wsgi_app, dt=dt, agent_id="my-api")
 
+The run opens before your handler reads the request, so its user input is only
+``"POST /chat"`` unless you say where the user's text is. Pass ``user_input``, a
+function of the ASGI scope (or WSGI environ) and the raw body::
+
+    app.add_middleware(
+        DunetraceASGIMiddleware,
+        dt=dt,
+        agent_id="my-api",
+        user_input=lambda scope, body: json.loads(body)["message"],
+    )
+
 Accessing the run inside a handler::
 
     from dunetrace import get_current_run
@@ -35,8 +46,9 @@ Accessing the run inside a handler::
 
 from __future__ import annotations
 
+import io
 import logging
-from typing import Callable, Iterable, List, Optional, TYPE_CHECKING
+from typing import Any, Callable, Iterable, List, Optional, Tuple, TYPE_CHECKING
 
 from dunetrace.context import PendingEntry, _current_run, _pending_entry, active_run
 
@@ -44,6 +56,66 @@ logger = logging.getLogger("dunetrace.middleware")
 
 if TYPE_CHECKING:
     from dunetrace.client import Dunetrace
+
+
+# (scope or environ, raw body) -> the text the user sent.
+UserInput = Callable[[Any, bytes], str]
+
+
+def _extract(fn: UserInput, request: Any, body: bytes, fallback: str) -> str:
+    """``fn``'s answer, or ``fallback`` when it has none. A health check with no
+    JSON body is not an error, and an extractor must never break a request."""
+    try:
+        text = fn(request, body)
+        return text if isinstance(text, str) and text.strip() else fallback
+    except Exception:
+        logger.debug("Dunetrace: user_input extractor failed", exc_info=True)
+        return fallback
+
+
+# Larger bodies (file uploads) are passed through unread, so that reading the
+# user's message never holds more of a request in memory than this.
+_MAX_BODY_BYTES = 1024 * 1024
+
+
+async def _read_body(receive: Callable) -> Tuple[bytes, Callable]:
+    """The request body, and a ``receive`` that plays it back to the app. Empty
+    for a body over ``_MAX_BODY_BYTES``: the app gets what was read, then the rest
+    straight from the server."""
+    messages = []
+    size = 0
+    while True:
+        message = await receive()
+        messages.append(message)
+        size += len(message.get("body") or b"")
+        if size > _MAX_BODY_BYTES:
+            break
+        if message.get("type") != "http.request" or not message.get("more_body", False):
+            break
+    body = b""
+    if size <= _MAX_BODY_BYTES:
+        body = b"".join(m.get("body", b"") for m in messages if m.get("type") == "http.request")
+    replay = iter(messages)
+
+    async def receive_again():
+        for message in replay:
+            return message
+        return await receive()
+
+    return body, receive_again
+
+
+def _read_wsgi_body(environ: dict) -> bytes:
+    """The request body, leaving ``wsgi.input`` readable from the start again.
+    Without a length the stream may never end, and over ``_MAX_BODY_BYTES`` it is
+    too big to hold, so either is left alone."""
+    stream = environ.get("wsgi.input")
+    length = int(environ.get("CONTENT_LENGTH") or 0)
+    if stream is None or not 0 < length <= _MAX_BODY_BYTES:
+        return b""
+    body = stream.read(length)
+    environ["wsgi.input"] = io.BytesIO(body)
+    return body
 
 
 # ── ASGI ──────────────────────────────────────────────────────────────────────
@@ -68,12 +140,14 @@ class DunetraceASGIMiddleware:
         *,
         model: str = "unknown",
         tools: Optional[List[str]] = None,
+        user_input: Optional[UserInput] = None,
     ) -> None:
         self.app = app
         self.dt = dt
         self.agent_id = agent_id
         self.model = model
         self.tools = tools or []
+        self.user_input = user_input
 
     async def __call__(self, scope, receive, send) -> None:
         if scope["type"] not in ("http", "websocket"):
@@ -83,6 +157,9 @@ class DunetraceASGIMiddleware:
         method = scope.get("method", "")
         path = scope.get("path", "/")
         user_input = f"{method} {path}".strip()
+        if self.user_input is not None and scope["type"] == "http":
+            body, receive = await _read_body(receive)
+            user_input = _extract(self.user_input, scope, body, user_input)
 
         with self.dt.run(
             self.agent_id,
@@ -125,17 +202,26 @@ class DunetraceWSGIMiddleware:
         *,
         model: str = "unknown",
         tools: Optional[List[str]] = None,
+        user_input: Optional[UserInput] = None,
     ) -> None:
         self.app = app
         self.dt = dt
         self.agent_id = agent_id
         self.model = model
         self.tools = tools or []
+        self.user_input = user_input
 
     def __call__(self, environ: dict, start_response: Callable) -> Iterable[bytes]:
         method = environ.get("REQUEST_METHOD", "")
         path = environ.get("PATH_INFO", "/")
         user_input = f"{method} {path}".strip()
+        if self.user_input is not None:
+            try:
+                body = _read_wsgi_body(environ)
+            except Exception:
+                logger.debug("Dunetrace: could not read the request body", exc_info=True)
+                body = b""
+            user_input = _extract(self.user_input, environ, body, user_input)
 
         with self.dt.run(
             self.agent_id,

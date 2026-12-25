@@ -318,7 +318,7 @@ class TestSendWeeklyDigest(unittest.IsolatedAsyncioTestCase):
             patch("alerts_svc.digest.log_digest_sent", AsyncMock()) as mock_log,
         ):
             mock_settings.digest_enabled = True
-            mock_settings.DASHBOARD_URL = "https://app.dunetrace.io"
+            mock_settings.DASHBOARD_URL = "https://dash.example.com"
             result = await send_weekly_digest()
 
         self.assertEqual(result, 2)
@@ -352,7 +352,7 @@ class TestSendWeeklyDigest(unittest.IsolatedAsyncioTestCase):
             patch("alerts_svc.digest.log_digest_sent", AsyncMock()) as mock_log,
         ):
             mock_settings.digest_enabled = True
-            mock_settings.DASHBOARD_URL = "https://app.dunetrace.io"
+            mock_settings.DASHBOARD_URL = "https://dash.example.com"
             result = await send_weekly_digest()
 
         self.assertEqual(result, 1)
