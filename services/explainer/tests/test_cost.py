@@ -64,6 +64,62 @@ class TestCostEstimation(unittest.TestCase):
             with self.subTest(model=model):
                 self.assertAlmostEqual(estimate_cost(model, 1_000_000, 1_000_000), expected)
 
+    def test_gemini_price_lookups(self):
+        # USD for 1M input + 1M output, verified against
+        # https://aistudio.google.com/docs/pricing and /docs/deprecations on
+        # 2026-12-24. All of these used to fall through to the default (5.00).
+        cases = [
+            ("gemini-3.8-flash", 9.00),
+            ("gemini-3.6-flash", 9.00),
+            ("gemini-3.5-flash-lite", 2.80),
+            ("gemini-3.1-pro-preview", 14.00),
+            ("gemini-3.1-pro-preview-customtools", 14.00),
+            ("gemini-3.1-flash-lite", 1.75),
+            ("gemini-3-flash-preview", 3.50),
+            ("gemini-2.5-flash-lite", 0.50),
+        ]
+        for model, expected in cases:
+            with self.subTest(model=model):
+                self.assertAlmostEqual(estimate_cost(model, 1_000_000, 1_000_000), expected)
+
+    def test_retired_gemini_ids_bill_at_the_model_that_serves_them(self):
+        # The API still accepts these ids and serves each with a newer model.
+        cases = [
+            ("gemini-2.5-pro", "gemini-3.8-flash"),
+            ("gemini-2.5-flash", "gemini-3.5-flash-lite"),
+            ("gemini-3.7-flash", "gemini-3.8-flash"),
+            ("gemini-3.5-flash", "gemini-3.6-flash"),
+        ]
+        for retired, serving in cases:
+            with self.subTest(model=retired):
+                self.assertEqual(cost.price_per_million(retired), cost.price_per_million(serving))
+        # gemini-2.5-pro was carried at its old list price of (1.25, 10.00).
+        self.assertAlmostEqual(estimate_cost("gemini-2.5-pro", 1_000_000, 1_000_000), 9.00)
+
+    def test_gemini_input_and_output_rates_are_not_swapped(self):
+        self.assertAlmostEqual(estimate_cost("gemini-3.1-pro-preview", 1_000_000, 0), 2.00)
+        self.assertAlmostEqual(estimate_cost("gemini-3.1-pro-preview", 0, 1_000_000), 12.00)
+
+    def test_gemini_lite_models_do_not_take_the_full_model_rate(self):
+        # Longest key wins, so a -lite id must not normalise to its parent.
+        self.assertAlmostEqual(estimate_cost("gemini-2.5-flash-lite", 0, 1_000_000), 0.40)
+        self.assertAlmostEqual(estimate_cost("gemini-2.5-flash", 0, 1_000_000), 2.50)
+        self.assertAlmostEqual(estimate_cost("gemini-3.5-flash-lite", 0, 1_000_000), 2.50)
+        self.assertAlmostEqual(estimate_cost("gemini-3.5-flash", 0, 1_000_000), 7.50)
+
+    def test_gemini_wrapped_ids_resolve(self):
+        # google-genai and Vertex report ids with a resource prefix, and
+        # LiteLLM with a provider prefix.
+        cases = [
+            ("models/gemini-3.6-flash", 9.00),
+            ("google/gemini-3.5-flash-lite", 2.80),
+            ("gemini/gemini-3.1-flash-lite", 1.75),
+            ("vertex_ai/gemini-3-flash-preview", 3.50),
+        ]
+        for model, expected in cases:
+            with self.subTest(model=model):
+                self.assertAlmostEqual(estimate_cost(model, 1_000_000, 1_000_000), expected)
+
     def test_mistral_embeddings_bill_input_only(self):
         self.assertAlmostEqual(estimate_cost("mistral-embed", 1_000_000, 0), 0.10)
         self.assertAlmostEqual(estimate_cost("codestral-embed", 1_000_000, 0), 0.15)
