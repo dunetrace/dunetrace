@@ -122,7 +122,8 @@ Plain code: [custom Python agent](docs/integrate-custom-python-agent.md) ·
 
 More demos (LangChain, the Vercel AI SDK on local Ollama, approvals, policies, agent memory,
 voice) → [examples index](examples/README.md). Deploying beyond localhost →
-[docs/operations.md](docs/operations.md#deploying).
+[docs/operations.md](docs/operations.md#deploying). Every environment variable and
+its default → [docs/configuration.md](docs/configuration.md).
 
 ---
 
