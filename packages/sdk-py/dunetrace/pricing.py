@@ -75,7 +75,30 @@ PRICES: Dict[str, Tuple[float, float]] = {
     "gemini-1.5-pro": (1.25, 5.00),
     "gemini-1.5-flash": (0.075, 0.30),
     "gemini-2.0-flash": (0.10, 0.40),
-    "gemini-2.5-pro": (1.25, 10.00),
+    # Gemini 2.5 and the Gemini 3 family, verified against
+    # https://aistudio.google.com/docs/pricing and
+    # https://aistudio.google.com/docs/deprecations on 2026-12-24. Paid
+    # Standard tier, text input. gemini-3.1-pro-preview uses the rate for
+    # prompts up to 200k tokens; longer prompts cost $4.00/$18.00.
+    # gemini-3.8-flash and gemini-3.6-flash carry the rate that applies from
+    # 2027-01-01; both are discounted to $0.75/$3.75 through 2026-12-31.
+    "gemini-3.8-flash": (1.50, 7.50),
+    "gemini-3.6-flash": (1.50, 7.50),
+    "gemini-3.5-flash-lite": (0.30, 2.50),
+    "gemini-3.1-pro-preview": (2.00, 12.00),
+    "gemini-3.1-flash-lite": (0.25, 1.50),
+    "gemini-3-flash-preview": (0.50, 3.00),
+    "gemini-2.5-flash-lite": (0.10, 0.40),
+    # Retired ids the API still accepts and serves with a newer model. Since
+    # 2026-12-01, gemini-2.5-pro is served as gemini-3.8-flash and
+    # gemini-2.5-flash as gemini-3.5-flash-lite, each billed at the newer
+    # model's rate (deprecations page). gemini-3.7-flash is served as
+    # gemini-3.8-flash and gemini-3.5-flash as gemini-3.6-flash; the page
+    # does not state their rate, so they carry the newer model's rate too.
+    "gemini-2.5-pro": (1.50, 7.50),
+    "gemini-2.5-flash": (0.30, 2.50),
+    "gemini-3.7-flash": (1.50, 7.50),
+    "gemini-3.5-flash": (1.50, 7.50),
     # Mistral, verified against https://mistral.ai/pricing/api on 2026-08-08
     # (magistral and devstral on 2026-08-09). mistral.ai/pricing (the FAQ
     # page) still quotes the retired $2/$6 Large rate; the per-model cards
