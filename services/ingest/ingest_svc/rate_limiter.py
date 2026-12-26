@@ -58,6 +58,13 @@ class RateLimitResult(NamedTuple):
     agent_remaining: Optional[int]  # None when no agent_id was given to is_allowed()
 
 
+def _store_newest(cache: dict, key, value, started_at: float) -> None:
+    """Cache a lookup's value unless one that started later already has."""
+    current = cache.get(key)
+    if current is None or current[1] <= started_at:
+        cache[key] = (value, started_at)
+
+
 class RateLimiter:
     def __init__(self, default_rpm: int = 600):
         self._default_rpm = default_rpm
@@ -82,7 +89,7 @@ class RateLimiter:
         if now >= self._lookup_paused_until.get(api_key, 0.0):
             try:
                 rpm = await self._fetch_rpm(api_key)
-                self._rpm_cache[api_key] = (rpm, now)
+                _store_newest(self._rpm_cache, api_key, rpm, now)
                 return rpm
             except Exception as exc:
                 # Type name only, not the exception object — same reasoning as
@@ -142,7 +149,7 @@ class RateLimiter:
 
                 override = await get_agent_quota_by_key(api_key, agent_id)
                 quota_pct = _DEFAULT_AGENT_QUOTA_PCT if override is None else override
-                self._quota_cache[cache_key] = (quota_pct, now)
+                _store_newest(self._quota_cache, cache_key, quota_pct, now)
                 return quota_pct
             except Exception as exc:
                 logger.debug("agent quota lookup failed: %s", type(exc).__name__)

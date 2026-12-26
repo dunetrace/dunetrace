@@ -62,7 +62,7 @@ IMAGE = "postgres:16-alpine"
 # in sequence, so this is well above one lookup's own deadline.
 HUNG_LIMIT_S = 20.0
 # A key provisioned below the default, to tell its own limit from the fallback.
-LOW_RPM = 2
+LOW_RPM = 3
 
 import asyncpg  # noqa: E402
 from dunetrace.emitters import DurableRetryEmitter, HttpBatchingEmitter  # noqa: E402
@@ -146,11 +146,13 @@ class Harness:
 
     def start(self) -> None:
         docker(
-            *("run", "-d", "--name", CONTAINER, "-e", "POSTGRES_USER=dt"),
+            *("create", "--name", CONTAINER, "-e", "POSTGRES_USER=dt"),
             *("-e", f"POSTGRES_PASSWORD={self.password}", "-e", "POSTGRES_DB=postgres"),
             *("-p", f"127.0.0.1:{self.pg_port}:5432", IMAGE),
         )
+        # Before starting it: a container that fails to start still needs removing.
         self.owns_container = True
+        docker("start", CONTAINER)
         wait_for("postgres", self._pg_up)
         # One at a time: ingest's startup applies the shared migrations.
         for name in ("ingest", "api"):
@@ -361,8 +363,14 @@ def outage(h: Harness, title: str, down: str, up: str, limit: float) -> None:
         check(f"{sdk} SDK: queue is empty", h.queued_ids(sdk) == [])
     check("same event ids, stored exactly once each", h.stored(every_id) == sorted(every_id))
     time.sleep(max(0.0, limiter_retries_at - time.monotonic()) + 0.5)
-    got = [request(*h.routes(limited)["deploy"])[0] for _ in range(LOW_RPM + 1)]
-    check("low-limit key: its own limit applies after recovery", got[-1] == 429, got)
+    # A new agent each time, so the per-agent share is never what refuses. The
+    # request made during the outage still counts: it is under 60 seconds old.
+    got = []
+    for i in range(LOW_RPM):
+        method, url, body, _ = h.routes(limited)["deploy"]
+        got.append(request(method, url, {**body, "agent_id": f"limit-{i}"})[0])
+    want = [202] * (LOW_RPM - 1) + [429]
+    check(f"low-limit key: exactly {LOW_RPM} a minute after recovery", got == want, got)
 
 
 def main() -> int:

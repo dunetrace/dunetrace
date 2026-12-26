@@ -633,6 +633,27 @@ class TestUnavailableLookupIsNotPolicy(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await slow, value)
                 self.assertEqual(await read(), value)
 
+    async def test_slow_success_does_not_replace_a_newer_value(self):
+        for name, (read, row, value, _) in self._lookups().items():
+            with self.subTest(name):
+                self.limiter = RateLimiter(default_rpm=600)
+                started, release = asyncio.Event(), asyncio.Event()
+
+                async def slow_old_answer(*_args, **_kwargs):
+                    started.set()
+                    await release.wait()
+                    return None
+
+                self.conn.fetchrow.side_effect = slow_old_answer
+                slow = asyncio.create_task(read())
+                await asyncio.wait_for(started.wait(), 5)
+                self.clock.now += 1
+                self._db(row)
+                self.assertEqual(await read(), value)
+                release.set()
+                await slow
+                self.assertEqual(await read(), value)
+
     async def test_confirmed_missing_row_is_cached_for_the_full_ttl(self):
         for name, (read, row, value, default) in self._lookups().items():
             with self.subTest(name):
