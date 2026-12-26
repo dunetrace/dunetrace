@@ -58,6 +58,13 @@ class RateLimitResult(NamedTuple):
     agent_remaining: Optional[int]  # None when no agent_id was given to is_allowed()
 
 
+def _store_newest(cache: dict, key, value, started_at: float) -> None:
+    """Cache a lookup's value unless one that started later already has."""
+    current = cache.get(key)
+    if current is None or current[1] <= started_at:
+        cache[key] = (value, started_at)
+
+
 class RateLimiter:
     def __init__(self, default_rpm: int = 600):
         self._default_rpm = default_rpm
@@ -67,75 +74,97 @@ class RateLimiter:
         self._quota_cache: dict[
             tuple[str, str], tuple[float, float]
         ] = {}  # (key, agent) → (pct, fetched_at)
+        self._lookup_paused_until: dict[str, float] = {}  # key → monotonic time
         self._lock = asyncio.Lock()
         self._worker_id = str(uuid.uuid4())
         self._active_workers = 1  # updated periodically by _heartbeat; 1 == today's exact behavior
 
     async def _get_rpm(self, api_key: str) -> int:
-        """Return rpm for key — cached, with DB fallback."""
+        """Return rpm for key — cached, else from the DB, else the fallback."""
         now = time.monotonic()
         cached = self._rpm_cache.get(api_key)
         if cached and now - cached[1] < _CACHE_TTL:
             return cached[0]
 
-        rpm = self._default_rpm
-        try:
-            from dunetrace_schemas.keys import KEY_LOOKUP_TIMEOUT_S, hash_api_key
-            from ingest_svc.db.postgres import get_pool
+        if now >= self._lookup_paused_until.get(api_key, 0.0):
+            try:
+                rpm = await self._fetch_rpm(api_key)
+                _store_newest(self._rpm_cache, api_key, rpm, now)
+                return rpm
+            except Exception as exc:
+                # Type name only, not the exception object — same reasoning as
+                # org_id_for_key() in db/postgres.py: this query is also bound
+                # with the raw api_key, which some DB drivers echo into error
+                # message strings.
+                logger.debug("rpm lookup failed: %s", type(exc).__name__)
+                self._pause_lookups(api_key)
 
-            pool = get_pool()
-            if pool:
-                # Bounded because this runs before authentication: a database
-                # that stops answering must not keep the request from its 503.
-                async with pool.acquire(timeout=KEY_LOOKUP_TIMEOUT_S) as conn:
-                    # Matched on the hash, like org_id_for_key. Both key minting
-                    # paths write hash_api_key(key) into BOTH `key` and
-                    # `key_hash` (the `key` column is NOT NULL from the pre-hash
-                    # schema), so comparing the plaintext against `key` matched
-                    # nothing: every lookup silently fell through to
-                    # _default_rpm. A key provisioned above the default was
-                    # throttled to it and one provisioned below it was
-                    # over-permissive, with no error either way — the query
-                    # returned zero rows rather than raising, so even the
-                    # except below never fired.
-                    row = await conn.fetchrow(
-                        "SELECT rate_limit_rpm FROM api_keys WHERE key_hash = $1 AND active = TRUE",
-                        hash_api_key(api_key),
-                        timeout=KEY_LOOKUP_TIMEOUT_S,
-                    )
-                if row:
-                    rpm = row["rate_limit_rpm"]
-        except Exception as exc:
-            # Type name only, not the exception object — same reasoning as
-            # org_id_for_key() in db/postgres.py: this query is also bound
-            # with the raw api_key, which some DB drivers echo into error
-            # message strings.
-            logger.debug("rpm lookup failed: %s", type(exc).__name__)
+        # Unavailable is not an answer, so nothing is cached. Re-read rather
+        # than reuse `cached`: another request may have filled it meanwhile.
+        last_known = self._rpm_cache.get(api_key)
+        return last_known[0] if last_known else self._default_rpm
 
-        self._rpm_cache[api_key] = (rpm, now)
-        return rpm
+    async def _fetch_rpm(self, api_key: str) -> int:
+        """The key's rpm, or the default when it has no active row. Raises when
+        the database could not be asked."""
+        from dunetrace_schemas.keys import (
+            KEY_LOOKUP_TIMEOUT_S,
+            KeyLookupUnavailable,
+            hash_api_key,
+        )
+        from ingest_svc.db.postgres import get_pool
+
+        pool = get_pool()
+        if not pool:
+            raise KeyLookupUnavailable
+        # Bounded because this runs before authentication: a database that
+        # stops answering must not keep the request from its 503.
+        async with pool.acquire(timeout=KEY_LOOKUP_TIMEOUT_S) as conn:
+            # Matched on the hash, like org_id_for_key. Both key minting paths
+            # write hash_api_key(key) into BOTH `key` and `key_hash` (the `key`
+            # column is NOT NULL from the pre-hash schema), so comparing the
+            # plaintext against `key` matched nothing: every lookup silently
+            # fell through to _default_rpm. A key provisioned above the default
+            # was throttled to it and one provisioned below it was
+            # over-permissive, with no error either way.
+            row = await conn.fetchrow(
+                "SELECT rate_limit_rpm FROM api_keys WHERE key_hash = $1 AND active = TRUE",
+                hash_api_key(api_key),
+                timeout=KEY_LOOKUP_TIMEOUT_S,
+            )
+        return row["rate_limit_rpm"] if row else self._default_rpm
 
     async def _get_agent_quota_pct(self, api_key: str, agent_id: str) -> float:
-        """Return this agent's share of the key's rpm — cached, with DB fallback
-        to _DEFAULT_AGENT_QUOTA_PCT. Same cache-then-DB-on-miss shape as _get_rpm."""
+        """Return this agent's share of the key's rpm. Same shape as _get_rpm,
+        falling back to _DEFAULT_AGENT_QUOTA_PCT."""
         cache_key = (api_key, agent_id)
         now = time.monotonic()
         cached = self._quota_cache.get(cache_key)
         if cached and now - cached[1] < _CACHE_TTL:
             return cached[0]
 
-        quota_pct = _DEFAULT_AGENT_QUOTA_PCT
-        try:
-            from ingest_svc.db.postgres import get_agent_quota_by_key
+        if now >= self._lookup_paused_until.get(api_key, 0.0):
+            try:
+                from ingest_svc.db.postgres import get_agent_quota_by_key
 
-            override = await get_agent_quota_by_key(api_key, agent_id)
-            if override is not None:
-                quota_pct = override
-        except Exception as exc:
-            logger.debug("agent quota lookup failed: %s", type(exc).__name__)
+                override = await get_agent_quota_by_key(api_key, agent_id)
+                quota_pct = _DEFAULT_AGENT_QUOTA_PCT if override is None else override
+                _store_newest(self._quota_cache, cache_key, quota_pct, now)
+                return quota_pct
+            except Exception as exc:
+                logger.debug("agent quota lookup failed: %s", type(exc).__name__)
+                self._pause_lookups(api_key)
 
-        self._quota_cache[cache_key] = (quota_pct, now)
-        return quota_pct
+        last_known = self._quota_cache.get(cache_key)
+        return last_known[0] if last_known else _DEFAULT_AGENT_QUOTA_PCT
+
+    def _pause_lookups(self, api_key: str) -> None:
+        """Skip this key's lookups briefly after one fails. Each can cost
+        seconds on a hung database, ahead of the auth check, so repeating them
+        per request would outlast the SDKs' own HTTP timeout."""
+        from dunetrace_schemas.keys import KEY_LOOKUP_RETRY_AFTER_S
+
+        self._lookup_paused_until[api_key] = time.monotonic() + KEY_LOOKUP_RETRY_AFTER_S
 
     async def is_allowed(self, api_key: str, agent_id: Optional[str] = None) -> RateLimitResult:
         """
@@ -189,6 +218,7 @@ class RateLimiter:
         for k in stale:
             del self._windows[k]
             self._rpm_cache.pop(k, None)
+            self._lookup_paused_until.pop(k, None)
 
         stale_agents = [k for k, dq in self._agent_windows.items() if not dq or dq[-1] < cutoff]
         for k in stale_agents:

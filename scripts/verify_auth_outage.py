@@ -10,7 +10,8 @@ processes (AUTH_MODE=prod), then drives them with both SDKs' durable emitters:
   2. REFUSED.  Postgres stopped. Every authenticated route is 503 + Retry-After,
      a missing credential is still 401, and both SDKs keep their batch.
   3. RECOVERY. Postgres started again, services NOT restarted. Nothing was
-     stored during the outage; both SDKs deliver the same event ids once each.
+     stored during the outage; both SDKs deliver the same event ids once each,
+     and a key first seen during the outage gets its own rate limit back.
   4. HUNG.     Postgres paused (connections open, nothing answers: what a
      failover or a network partition looks like). The same, in bounded time.
   5. LOGS.     No key, password or database URL in either service's log.
@@ -55,15 +56,18 @@ PYTHONPATH = [
     )
 ]
 sys.path[:0] = PYTHONPATH
-CONTAINER = f"dunetrace-auth-outage-check-{os.getpid()}"
+CONTAINER = f"dunetrace-auth-outage-check-{uuid.uuid4().hex}"
 IMAGE = "postgres:16-alpine"
 # Longest a request may take while Postgres is hung. Several bounded lookups run
 # in sequence, so this is well above one lookup's own deadline.
 HUNG_LIMIT_S = 20.0
+# A key provisioned below the default, to tell its own limit from the fallback.
+LOW_RPM = 3
 
 import asyncpg  # noqa: E402
 from dunetrace.emitters import DurableRetryEmitter, HttpBatchingEmitter  # noqa: E402
 from dunetrace.models import AgentEvent, EventType  # noqa: E402
+from dunetrace_schemas.keys import KEY_LOOKUP_RETRY_AFTER_S  # noqa: E402
 
 failures: list = []
 
@@ -120,6 +124,7 @@ class Harness:
         self.api = f"http://127.0.0.1:{api_port}"
         self.ports = {"ingest": ingest_port, "api": api_port}
         self.procs: list = []
+        self.owns_container = False
 
     # ── Setup ────────────────────────────────────────────────────────────────
 
@@ -141,10 +146,13 @@ class Harness:
 
     def start(self) -> None:
         docker(
-            *("run", "-d", "--name", CONTAINER, "-e", "POSTGRES_USER=dt"),
+            *("create", "--name", CONTAINER, "-e", "POSTGRES_USER=dt"),
             *("-e", f"POSTGRES_PASSWORD={self.password}", "-e", "POSTGRES_DB=postgres"),
             *("-p", f"127.0.0.1:{self.pg_port}:5432", IMAGE),
         )
+        # Before starting it: a container that fails to start still needs removing.
+        self.owns_container = True
+        docker("start", CONTAINER)
         wait_for("postgres", self._pg_up)
         # One at a time: ingest's startup applies the shared migrations.
         for name in ("ingest", "api"):
@@ -187,6 +195,17 @@ class Harness:
             raise SystemExit(f"could not mint a key: HTTP {status}")
         return json.loads(text)["key"]
 
+    def low_limit_key(self) -> str:
+        from dunetrace_schemas.keys import hash_api_key
+
+        key = self._mint("org-outage", ["ingest"])
+        self.sql(
+            "UPDATE api_keys SET rate_limit_rpm = $1 WHERE key_hash = $2",
+            LOW_RPM,
+            hash_api_key(key),
+        )
+        return key
+
     def close(self) -> None:
         for p in self.procs:
             p.terminate()
@@ -195,7 +214,8 @@ class Harness:
                 p.wait(10)
             except subprocess.TimeoutExpired:
                 p.kill()
-        subprocess.run(["docker", "rm", "-f", "-v", CONTAINER], capture_output=True)
+        if self.owns_container:
+            subprocess.run(["docker", "rm", "-f", "-v", CONTAINER], capture_output=True)
 
     # ── Requests ─────────────────────────────────────────────────────────────
 
@@ -316,8 +336,13 @@ def outage(h: Harness, title: str, down: str, up: str, limit: float) -> None:
     print(f"\n{title}")
     ids = {sdk: (str(uuid.uuid4()), str(uuid.uuid4())) for sdk in ("py", "ts")}
     every_id = [i for pair in ids.values() for i in pair]
+    limited = h.low_limit_key()
     docker(down, *(("-t", "5") if down == "stop" else ()), CONTAINER)
     try:
+        # First use of this key, so the limiter has no earlier value for it.
+        status = request(*h.routes(limited)["deploy"])[0]
+        check("low-limit key, first seen in the outage: 503", status == 503, status)
+        limiter_retries_at = time.monotonic() + KEY_LOOKUP_RETRY_AFTER_S
         expect_unavailable(h, limit)
         for sdk, outcomes in h.each_sdk(lambda s: h.sdk(s, "ship", h.valid, ids[s])).items():
             check(f"{sdk} SDK: retryable, not rejected", outcomes == ["retryable"], outcomes)
@@ -337,6 +362,15 @@ def outage(h: Harness, title: str, down: str, up: str, limit: float) -> None:
         check(f"{sdk} SDK: delivered after recovery", outcomes == ["delivered"], outcomes)
         check(f"{sdk} SDK: queue is empty", h.queued_ids(sdk) == [])
     check("same event ids, stored exactly once each", h.stored(every_id) == sorted(every_id))
+    time.sleep(max(0.0, limiter_retries_at - time.monotonic()) + 0.5)
+    # A new agent each time, so the per-agent share is never what refuses. The
+    # request made during the outage still counts: it is under 60 seconds old.
+    got = []
+    for i in range(LOW_RPM):
+        method, url, body, _ = h.routes(limited)["deploy"]
+        got.append(request(method, url, {**body, "agent_id": f"limit-{i}"})[0])
+    want = [202] * (LOW_RPM - 1) + [429]
+    check(f"low-limit key: exactly {LOW_RPM} a minute after recovery", got == want, got)
 
 
 def main() -> int:

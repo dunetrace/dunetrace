@@ -1124,16 +1124,18 @@ async def get_agent_quota_by_key(api_key: str, agent_id: str) -> Optional[float]
     """Look up a per-agent rate-limit quota override (fraction of the key's
     sustained rpm) by the raw key string — the rate limiter's hot path only
     has this, never the numeric key_id. Returns None if no override is set
-    (caller applies its own default).
+    (caller applies its own default); raises KeyLookupUnavailable if the
+    database could not be asked, so that is never mistaken for "no override".
 
     Joined on key_hash, like org_id_for_key. Both minting paths store
     hash_api_key(key) in BOTH `key` and `key_hash`, so matching the plaintext
     against `key` never found a row: PUT /admin/keys/{id}/agents/{id}/quota
     wrote a record this could never read, and every agent silently stayed on
     the 0.20 default. It failed by returning no rows, so nothing logged."""
+    from dunetrace_schemas.keys import KEY_LOOKUP_TIMEOUT_S, KeyLookupUnavailable, hash_api_key
+
     if not _pool:
-        return None
-    from dunetrace_schemas.keys import KEY_LOOKUP_TIMEOUT_S, hash_api_key
+        raise KeyLookupUnavailable
 
     try:
         async with _pool.acquire(timeout=KEY_LOOKUP_TIMEOUT_S) as conn:
@@ -1150,7 +1152,7 @@ async def get_agent_quota_by_key(api_key: str, agent_id: str) -> Optional[float]
         return float(row["quota_pct"]) if row else None
     except Exception as exc:
         logger.debug("agent quota lookup failed: %s", type(exc).__name__)
-        return None
+        raise KeyLookupUnavailable from None
 
 
 async def get_agent_quota(key_id: int, agent_id: str) -> Optional[float]:
