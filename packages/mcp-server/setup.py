@@ -37,6 +37,7 @@ BUNDLED_DOCS = [
     "integrate-langdock.md",
     "integrate-litellm.md",
     "integrate-llamaindex.md",
+    "integrate-google-adk.md",
     "integrate-openai-agents.md",
     "integrate-pydantic-ai.md",
     "integrate-smolagents.md",

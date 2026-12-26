@@ -1516,6 +1516,7 @@ class TestGetInstrumentationGuideExtra(unittest.TestCase):
             "llamaindex": "retrieval_called",
             "smolagents": "step_callbacks",
             "openai-agents": "add_dunetrace_processor",
+            "google-adk": "DunetracePlugin",
             "pydantic-ai": "pydantic_ai",
             "litellm": "litellm",
             "autogen": "DunetraceAutoGenObserver",

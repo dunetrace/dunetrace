@@ -263,6 +263,7 @@ SDK: 620 tests · MCP server: 154 tests — both run fully offline.
 - [Pydantic AI](../../docs/integrate-pydantic-ai.md)
 - [AutoGen](../../docs/integrate-autogen-agent.md)
 - [OpenAI Agents SDK](../../docs/integrate-openai-agents.md)
+- [Google ADK](../../docs/integrate-google-adk.md)
 - [Haystack 2.x](../../docs/integrate-haystack-agent.md)
 - [LlamaIndex](../../docs/integrate-llamaindex.md)
 - [LiteLLM](../../docs/integrate-litellm.md)
