@@ -143,7 +143,7 @@ earlier, in middleware, and log their own line instead:
 | `401` | `POST /v1/ingest 401 …` | The key was rejected (`Invalid or inactive API key`). See [401 / auth errors](#4-401--auth-errors). |
 | `413` | `Request body too large; rejected with 413. …` | The request body is larger than `INGEST_MAX_BODY_BYTES` (10 MiB by default). The SDK drops that batch and does not retry it. |
 | `429` | `Rate limit exceeded. retry_after=…` | Rate-limited: 600 requests a minute per key by default (keyless and `dt_dev_` requests share a per-client-IP budget instead), and each `agent_id` gets 20% of its key's budget. The SDK retries after `Retry-After`. See [Operations › Rate limiting](operations.md#rate-limiting). |
-| `503` | `POST /v1/ingest 503 …` | Postgres is unavailable, so the key could not be checked or the batch could not be stored; the SDK buffers and retries, but events during the outage can be lost. |
+| `503` | `POST /v1/ingest 503 …` | Postgres is unavailable, so the key could not be checked or the batch could not be stored. By default the Python SDK retries a few times, while the TypeScript SDK drops the batch; `DurableRetryEmitter` keeps it on disk in both. See [Architecture › Failure modes](architecture.md#failure-modes). |
 
 `202` means "ingest stored it", not "the events formed a run". The runs list
 below only shows a run once the detector worker has processed it, which
@@ -493,8 +493,8 @@ Check:
 
 If the detector worker is down, runs queue in the `events` table and are
 processed when it restarts — signals are delayed, not lost. If Postgres is
-down, ingest returns `503`; the SDK buffers and retries, but events during the
-outage can be lost. See [Architecture › Failure modes](architecture.md#failure-modes).
+down, ingest returns `503`, and events sent during the outage can be lost unless
+the SDK uses `DurableRetryEmitter`. See [Architecture › Failure modes](architecture.md#failure-modes).
 
 If you changed `detectors.yml`, remember that only a restart applies it to the
 detector, alerts and ingest services.
