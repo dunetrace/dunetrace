@@ -55,8 +55,8 @@ What it records, and the trade-offs:
 * An invocation that is cancelled from outside gets neither
   ``after_run_callback`` nor ``on_run_error_callback`` from ADK, so its run
   has no terminal event. It is dropped from memory once it has been idle for
-  ``_STALE_RUN_SECS`` with no call in flight. The next invocation in the same
-  task is instrumented normally.
+  ``_STALE_RUN_SECS`` with no call in flight, once a later invocation starts on
+  the plugin. The next invocation in the same task is instrumented normally.
 
 Thread/async-safe: one plugin instance can serve concurrent invocations, each
 keyed by its ADK ``invocation_id``. A nested invocation (an ``AgentTool``
@@ -89,6 +89,7 @@ except ImportError:
 
 
 from dunetrace.context import _current_run, _in_framework_call
+from dunetrace.detectors import PROMPT_INJECTION_DETECTOR
 from dunetrace.models import AgentEvent, EventType
 from dunetrace.models import agent_version as calc_version
 from dunetrace.redaction import cap_text
@@ -141,6 +142,7 @@ class _ToolCall:
     started: float  # time.monotonic()
     context: Any  # the ToolContext; held so an id()-based key stays unique
     reported: bool  # tool.called already sent
+    cancelled: bool = False  # cancelled while still queued behind a same-name call
 
 
 @dataclass(eq=False)
@@ -304,6 +306,12 @@ class DunetracePlugin(BasePlugin):
             # of it never finished: that one is over.
             self._drop(invocation_id, leftover, "restarted before it finished")
 
+        # An explicit run never nests under a guessed one: close the implicit run
+        # open in this context first, the step dt.run() takes too.
+        manager = getattr(self._client, "_implicit", None)
+        if manager is not None:
+            manager.close_current("explicit_run_opened")
+
         # Nest under the run already open here, unless it is an earlier ADK run
         # of this same task: that one was abandoned (cancelled, or its
         # generator closed elsewhere), and a nested invocation always starts in
@@ -315,9 +323,8 @@ class DunetracePlugin(BasePlugin):
                 parent = existing
 
         max_chars = _read_redaction_settings(self._client)[0]
-        input_text, input_cut, input_len = cap_text(
-            _content_text(getattr(invocation_context, "user_content", None)), max_chars
-        )
+        raw_input = _content_text(getattr(invocation_context, "user_content", None))
+        input_text, input_cut, input_len = cap_text(raw_input, max_chars)
         system_prompt, prompt_cut, prompt_len = cap_text(self._system_prompt, max_chars)
         run = _ObservedRun(
             client=self._client,
@@ -342,6 +349,11 @@ class DunetracePlugin(BasePlugin):
         if prompt_cut:
             payload["system_prompt_truncated"] = True
             payload["system_prompt_original_length"] = prompt_len
+        # Scanned on the uncapped input, as dt.run() does: the tail of a long
+        # prompt is where an injection would sit.
+        injection = _input_signal(raw_input, run.state)
+        if injection:
+            payload["injection_signal"] = injection
         self._emit_lifecycle(run, EventType.RUN_STARTED, payload, step=0)
 
         with self._lock:
@@ -529,7 +541,7 @@ class DunetracePlugin(BasePlugin):
         if inv is None:
             return
         name = str(getattr(tool, "name", None) or "unknown")
-        overlaps = any(c.reported and c.name == name for c in inv.tool_calls.values())
+        overlaps = _name_is_open(inv, name)
         call = _ToolCall(
             name=name,
             args=dict(tool_args or {}),
@@ -557,10 +569,23 @@ class DunetracePlugin(BasePlugin):
             self._tool_done(inv, call, lambda: (True, None, _dump(result)))
 
     def _tool_failed(self, tool_context: Any, error: BaseException) -> None:
-        inv, call = self._pop_tool_call(tool_context)
-        if inv is None or call is None:
+        inv = self._invocation(tool_context)
+        if inv is None:
             return
-        if isinstance(error, asyncio.CancelledError):
+        key = _tool_key(tool_context)
+        call = inv.tool_calls.get(key)
+        if call is None:
+            return
+        cancelled = isinstance(error, asyncio.CancelledError)
+        if cancelled and not call.reported and _name_is_open(inv, call.name):
+            # Cancelled while queued behind a same-name call that is still open.
+            # Its tool.called must wait: sent now, the server would pair the open
+            # call's response with it. It keeps its place in start order and is
+            # reported when the open call settles.
+            call.cancelled = True
+            return
+        del inv.tool_calls[key]
+        if cancelled:
             self._tool_done(inv, call, None)
         else:
             self._tool_done(inv, call, lambda: (False, _error_text(error), ""))
@@ -585,14 +610,37 @@ class DunetracePlugin(BasePlugin):
             )
         if held_slot:
             # This call's tool.called was the open one for its name; the oldest
-            # same-name call still running can now report its own.
-            waiting = next(
-                (c for c in inv.tool_calls.values() if c.name == call.name and not c.reported),
-                None,
-            )
-            if waiting is not None:
-                waiting.reported = True
-                run.tool_called(waiting.name, waiting.args, _enforce_approval=False)
+            # same-name call still queued can now report its own.
+            _release_name(inv, call.name)
+
+
+def _name_is_open(inv: _Invocation, name: str) -> bool:
+    """True when a call of ``name`` has its tool.called out and no response yet."""
+    return any(c.reported and c.name == name for c in inv.tool_calls.values())
+
+
+def _release_name(inv: _Invocation, name: str) -> None:
+    """Report queued same-name calls once the open one has settled.
+
+    A queued call that was cancelled is already over: it gets its tool.called
+    and is dropped, so it does not hold the name's slot. The next queued call
+    is then reported, if there is one.
+    """
+    while True:
+        queued = next(
+            ((k, c) for k, c in inv.tool_calls.items() if c.name == name and not c.reported),
+            None,
+        )
+        if queued is None:
+            return
+        key, waiting = queued
+        if waiting.cancelled:
+            del inv.tool_calls[key]
+        else:
+            waiting.reported = True
+        inv.run.tool_called(waiting.name, waiting.args, _enforce_approval=False)
+        if not waiting.cancelled:
+            return
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
@@ -612,6 +660,22 @@ def _tool_key(tool_context: Any) -> Any:
     object, which ADK hands to one call's before, after and error callbacks."""
     call_id = getattr(tool_context, "function_call_id", None)
     return ("call", call_id) if call_id else ("context", id(tool_context))
+
+
+def _input_signal(text: str, state: Any) -> Any:
+    """The injection detector's evidence for the raw user text, or None.
+
+    The same check dt.run() makes before it emits run.started. Telemetry only,
+    so a failing scan is logged and skipped.
+    """
+    if not text:
+        return None
+    try:
+        signal = PROMPT_INJECTION_DETECTOR.check_input(text, state)
+    except Exception:
+        logger.debug("Dunetrace: injection scan failed", exc_info=True)
+        return None
+    return signal.evidence if signal else None
 
 
 def _ms_since(started: float) -> int:

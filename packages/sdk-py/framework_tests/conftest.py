@@ -24,7 +24,13 @@ for _name in [k for k in os.environ if k.startswith("DUNETRACE_") and "REQUIRE" 
 def require(module: str) -> None:
     """Skip the calling module when a framework is missing, unless CI says it
     must be there."""
-    if importlib.util.find_spec(module) is not None:
+    try:
+        spec = importlib.util.find_spec(module)
+    except ModuleNotFoundError:
+        # A dotted name imports its parent first: "google.adk" with no
+        # "google" package installed is absent, not an error.
+        spec = None
+    if spec is not None:
         return
     if os.environ.get("DUNETRACE_REQUIRE_FRAMEWORKS"):
         raise RuntimeError(f"{module} is not installed")

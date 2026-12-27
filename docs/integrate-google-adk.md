@@ -108,8 +108,10 @@ active.
 invocation is cancelled from outside (`asyncio.timeout`, task cancellation, a
 client disconnect), ADK calls neither `after_run_callback` nor
 `on_run_error_callback`. The run stays open without `run.completed` or
-`run.errored`; it is dropped from memory after 30 minutes without activity.
-The next invocation, in the same task or any other, is recorded normally. A
+`run.errored`. The run is dropped from memory once it has been idle for 30
+minutes with no call in flight, but only when a later invocation starts on the
+same plugin; until then it stays in memory. The next invocation, in the same
+task or any other, is recorded normally. A
 run that ends because the caller stopped reading events early is recorded as
 `run.completed`, since ADK reports it through `after_run_callback`.
 
@@ -129,8 +131,10 @@ has an open `tool.called` at a time. Each of the others sends `tool.called`
 when the open one finishes, or together with its own `tool.responded` if it
 finishes first. For those calls the `tool.called` timestamp and step mark
 when it was reported, not when the tool started. `latency_ms` is still
-measured from the real start. Calls of different tools, and calls of one tool
-that do not overlap, are reported as they start.
+measured from the real start. A queued call that is cancelled before it is
+reported sends its `tool.called` only after the open call settles, and never
+gets a response, so it cannot take the open call's result. Calls of different
+tools, and calls of one tool that do not overlap, are reported as they start.
 
 **Do not wrap ADK tools in `@dt.tool` as well.** Both would record the same
 call, so it appears twice.
