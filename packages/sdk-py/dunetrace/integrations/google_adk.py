@@ -603,15 +603,18 @@ class DunetracePlugin(BasePlugin):
         held_slot = call.reported
         if not call.reported:
             run.tool_called(call.name, call.args, _enforce_approval=False)
-        if outcome is not None:
-            success, error, output = outcome()
-            run.tool_responded(
-                call.name, success=success, latency_ms=latency_ms, error=error, output=output
-            )
-        if held_slot:
-            # This call's tool.called was the open one for its name; the oldest
-            # same-name call still queued can now report its own.
-            _release_name(inv, call.name)
+        try:
+            if outcome is not None:
+                success, error, output = outcome()
+                run.tool_responded(
+                    call.name, success=success, latency_ms=latency_ms, error=error, output=output
+                )
+        finally:
+            if held_slot:
+                # This call's tool.called was the open one for its name; the oldest
+                # same-name call still queued can now report its own. Done even when
+                # the response above failed, so a queued call is never left behind.
+                _release_name(inv, call.name)
 
 
 def _name_is_open(inv: _Invocation, name: str) -> bool:
@@ -735,9 +738,15 @@ def _usage(llm_response: Any) -> "tuple[int, int, int]":
 
 
 def _dump(result: Any) -> str:
+    """The tool result as text. Never raises: a value that defeats both json
+    and str() is described by its type, so the response is still sent."""
     if isinstance(result, str):
         return result
     try:
         return json.dumps(result, default=str, ensure_ascii=False)
-    except (TypeError, ValueError):
+    except Exception:
+        pass
+    try:
         return str(result)
+    except Exception:
+        return f"<unserializable {type(result).__name__}>"

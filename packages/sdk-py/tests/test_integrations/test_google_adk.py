@@ -675,6 +675,67 @@ class TestToolCalls(_Base):
         self.assertEqual(pairs['{"q": "a"}'], '{"r": "a"}')
         self.assertIsNone(pairs['{"q": "b"}'])
 
+    def test_unserializable_result_still_gets_a_response_and_releases_the_queue(self):
+        class Unprintable:
+            def __str__(self):
+                raise ValueError("no text for this one")
+
+        async def scenario():
+            await self._start()
+            await self._call("t1", "a")
+            await self._call("t2", "b")
+            await self.plugin.after_tool_callback(
+                tool=_tool(),
+                tool_args={"q": "a"},
+                tool_context=_tool_ctx("t1"),
+                result=Unprintable(),
+            )
+            await self._done("t2", "b")
+            await self.plugin.after_run_callback(invocation_context=_inv())
+
+        _run(scenario())
+        kinds = [
+            e.event_type
+            for e in self.events
+            if e.event_type in (EventType.TOOL_CALLED, EventType.TOOL_RESPONDED)
+        ]
+        self.assertEqual(
+            kinds,
+            [
+                EventType.TOOL_CALLED,
+                EventType.TOOL_RESPONDED,
+                EventType.TOOL_CALLED,
+                EventType.TOOL_RESPONDED,
+            ],
+        )
+        pairs = self._pairs(self.rebuilt(self.plugin.last_run_id))
+        self.assertEqual(pairs['{"q": "a"}'], "<unserializable Unprintable>")
+        self.assertEqual(pairs['{"q": "b"}'], '{"r": "b"}')
+
+    def test_failed_response_emit_still_releases_the_queued_call(self):
+        real = self.dt._emit
+
+        def fail_on_response(event):
+            if event.event_type == EventType.TOOL_RESPONDED:
+                raise RuntimeError("emitter down")
+            real(event)
+
+        async def scenario():
+            await self._start()
+            await self._call("t1", "a")
+            await self._call("t2", "b")
+            self.dt._emit = fail_on_response
+            with self.assertLogs("dunetrace.google_adk", level="WARNING"):
+                await self._done("t1", "a")
+            self.dt._emit = real
+            # a's response could not be sent, but b must still be reported.
+            called = [e.payload["args"] for e in self.of(EventType.TOOL_CALLED)]
+            self.assertEqual(called, ['{"q": "a"}', '{"q": "b"}'])
+            await self._done("t2", "b")
+            await self.plugin.after_run_callback(invocation_context=_inv())
+
+        _run(scenario())
+
     def test_a_hung_waiting_call_still_gets_its_tool_called(self):
         async def scenario():
             await self._start()
