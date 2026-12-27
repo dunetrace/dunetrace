@@ -77,6 +77,10 @@ class TestCostEstimation(unittest.TestCase):
             ("gemini-3.1-flash-lite", 1.75),
             ("gemini-3-flash-preview", 3.50),
             ("gemini-2.5-flash-lite", 0.50),
+            # Gemini 4 generation, standard text rates from /docs/pricing on 2026-12-27.
+            ("gemini-4-carbon", 24.00),
+            ("gemini-4-neon", 18.00),
+            ("gemini-4-hydrogen", 9.00),
         ]
         for model, expected in cases:
             with self.subTest(model=model):
@@ -89,6 +93,7 @@ class TestCostEstimation(unittest.TestCase):
             ("gemini-2.5-flash", "gemini-3.5-flash-lite"),
             ("gemini-3.7-flash", "gemini-3.8-flash"),
             ("gemini-3.5-flash", "gemini-3.6-flash"),
+            ("gemini-4-argon", "gemini-4-carbon"),
         ]
         for retired, serving in cases:
             with self.subTest(model=retired):
@@ -115,6 +120,7 @@ class TestCostEstimation(unittest.TestCase):
             ("google/gemini-3.5-flash-lite", 2.80),
             ("gemini/gemini-3.1-flash-lite", 1.75),
             ("vertex_ai/gemini-3-flash-preview", 3.50),
+            ("models/gemini-4-neon", 18.00),
         ]
         for model, expected in cases:
             with self.subTest(model=model):
