@@ -340,6 +340,7 @@ def outage(h: Harness, title: str, down: str, up: str, limit: float) -> None:
     docker(down, *(("-t", "5") if down == "stop" else ()), CONTAINER)
     try:
         # First use of this key, so the limiter has no earlier value for it.
+        first_request_at = time.monotonic()
         status = request(*h.routes(limited)["deploy"])[0]
         check("low-limit key, first seen in the outage: 503", status == 503, status)
         limiter_retries_at = time.monotonic() + KEY_LOOKUP_RETRY_AFTER_S
@@ -363,13 +364,14 @@ def outage(h: Harness, title: str, down: str, up: str, limit: float) -> None:
         check(f"{sdk} SDK: queue is empty", h.queued_ids(sdk) == [])
     check("same event ids, stored exactly once each", h.stored(every_id) == sorted(every_id))
     time.sleep(max(0.0, limiter_retries_at - time.monotonic()) + 0.5)
-    # A new agent each time, so the per-agent share is never what refuses. The
-    # request made during the outage still counts: it is under 60 seconds old.
+    # The request made during the outage counts until it is 60 seconds old.
+    allowed = LOW_RPM - (time.monotonic() - first_request_at < 60)
+    # A new agent each time, so the per-agent share is never what refuses.
     got = []
-    for i in range(LOW_RPM):
+    for i in range(allowed + 1):
         method, url, body, _ = h.routes(limited)["deploy"]
         got.append(request(method, url, {**body, "agent_id": f"limit-{i}"})[0])
-    want = [202] * (LOW_RPM - 1) + [429]
+    want = [202] * allowed + [429]
     check(f"low-limit key: exactly {LOW_RPM} a minute after recovery", got == want, got)
 
 
