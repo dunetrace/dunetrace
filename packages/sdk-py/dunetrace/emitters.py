@@ -405,7 +405,7 @@ class HttpBatchingEmitter(BatchingEmitter):
         try:
             self._retry_due()
             if self.retry_enabled and self._clock() < self._paused_until:
-                self._enqueue(_PendingBatch(batch))
+                self._enqueue(_PendingBatch(batch, due_at=self._paused_until))
                 return ShipOutcome.RETRYABLE
             result = self._post(batch)
             if result.ok:
@@ -629,7 +629,7 @@ class HttpBatchingEmitter(BatchingEmitter):
         if rate_limited:
             delay = max(self._backoff_delay(1, None), result.retry_after or 0.0)
             delay = min(delay, self._MAX_RATE_LIMIT_WAIT_S)
-            self._paused_until = self._clock() + delay
+            self._paused_until = max(self._paused_until, self._clock() + delay)
         else:
             delay = self._backoff_delay(pending.attempts, result.retry_after)
         pending.due_at = self._clock() + delay

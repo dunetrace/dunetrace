@@ -638,8 +638,24 @@ class TestRateLimit(unittest.TestCase):
         with patch("urllib.request.urlopen", return_value=_ok_response()):
             self.assertEqual(emitter.retry_pending(), 1)
 
-    def test_combined_requests_hold_at_most_500_events(self):
+    def test_a_shorter_wait_does_not_cut_a_longer_one(self):
         clock = _Clock()
+        emitter = _emitter(clock)
+
+        def _post(batch):
+            if batch[0].run_id == "r1":
+                emitter.ship(_batch("r2"))  # refused by another thread meanwhile
+                return _Attempt(ok=False, retryable=True, status=429, retry_after=5.0)
+            return _Attempt(ok=False, retryable=True, status=429, retry_after=100.0)
+
+        with patch.object(emitter, "_post", side_effect=_post) as mock_post:
+            emitter.ship(_batch("r1"))
+            clock.advance(99.0)
+            emitter.ship(_batch("r3"))
+        self.assertEqual(mock_post.call_count, 2)
+
+    def test_combined_requests_hold_at_most_500_events(self):
+        clock = _Clock(start=-1000.0)  # a monotonic clock can start anywhere
         emitter = self._rate_limited_emitter(clock)
         for _ in range(6):
             emitter.ship(_batch(*["r"] * 100))
