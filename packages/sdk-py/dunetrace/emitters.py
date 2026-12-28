@@ -284,6 +284,9 @@ class HttpBatchingEmitter(BatchingEmitter):
       before the next attempt (still capped). When retries are exhausted the
       batch is dropped with one WARNING carrying the event count and the
       last status/error.
+    - *rate limited*: a 429 pauses all sending until its `Retry-After` has
+      passed. New batches wait in the queue, then leave together in requests
+      of up to 500 events. Waiting does not count as a retry.
     - *permanent*: any other 4xx (400, 401, 403, 413, 422 ...). A retry would
       fail identically, so the batch is dropped immediately with a WARNING and
       ship() returns ``ShipOutcome.REJECTED`` — the signal a wrapper needs to
@@ -316,6 +319,8 @@ class HttpBatchingEmitter(BatchingEmitter):
     DEFAULT_BACKOFF_CAP_S = 30.0
     DEFAULT_MAX_QUEUED_EVENTS = 10_000
     _WARNING_INTERVAL_S = 60.0
+    _MAX_REQUEST_EVENTS = 500  # ingest_svc's default MAX_BATCH_SIZE
+    _MAX_RATE_LIMIT_WAIT_S = 120.0
 
     def __init__(
         self,
@@ -362,6 +367,7 @@ class HttpBatchingEmitter(BatchingEmitter):
         self._lock = Lock()
         self._queue: Deque[_PendingBatch] = deque()
         self._queued_events = 0
+        self._paused_until = float("-inf")
         self._retry_delegated = False
 
         # Rate-limited WARNING state — same once-per-minute pattern as
@@ -398,10 +404,13 @@ class HttpBatchingEmitter(BatchingEmitter):
     def ship(self, batch: List[AgentEvent]) -> ShipOutcome:
         try:
             self._retry_due()
+            if self.retry_enabled and self._clock() < self._paused_until:
+                self._enqueue(_PendingBatch(batch))
+                return ShipOutcome.RETRYABLE
             result = self._post(batch)
             if result.ok:
                 return ShipOutcome.DELIVERED
-            self._on_failure(_PendingBatch(batch), result, from_queue=False)
+            self._on_failure([_PendingBatch(batch)], result, from_queue=False)
             # _on_failure has already logged a non-retryable rejection as
             # "events dropped". Saying so here is what lets a wrapper stop
             # persisting a batch the ingest API will refuse identically forever.
@@ -529,29 +538,55 @@ class HttpBatchingEmitter(BatchingEmitter):
         The HTTP call happens outside the lock; a failed batch goes back to the
         front so it stays oldest."""
         delivered = 0
-        while True:
-            with self._lock:
-                if not self._queue:
-                    return delivered
-                pending = self._queue[0]
-                if pending.due_at > self._clock():
-                    return delivered
-                self._queue.popleft()
-                self._queued_events -= len(pending.batch)
-            result = self._post(pending.batch)
+        while due := self._take_due():
+            batch = [event for pending in due for event in pending.batch]
+            result = self._post(batch)
             if result.ok:
-                delivered += 1
-                logger.debug(
-                    "Re-sent %d events on attempt %d.", len(pending.batch), pending.attempts + 1
-                )
+                delivered += len(due)
+                logger.debug("Re-sent %d events in one request.", len(batch))
                 continue
-            self._on_failure(pending, result, from_queue=True)
+            if len(due) > 1 and not result.retryable:
+                # One bad event refuses the whole request. Each batch now has a
+                # failed attempt, so it goes out alone and is judged alone.
+                result = result._replace(retryable=True)
+            self._on_failure(due, result, from_queue=True)
             return delivered
+        return delivered
 
-    def _on_failure(self, pending: _PendingBatch, result: _Attempt, *, from_queue: bool) -> None:
-        pending.attempts += 1
-        pending.last_error = result.error
-        count = len(pending.batch)
+    def _take_due(self) -> List[_PendingBatch]:
+        """Remove the oldest batch if it is due, along with the batches behind
+        it that fit in the same request. A batch that has failed goes alone."""
+        with self._lock:
+            now = self._clock()
+            if not self._queue or now < max(self._paused_until, self._queue[0].due_at):
+                return []
+            due = [self._queue.popleft()]
+            count = len(due[0].batch)
+            while (
+                self._queue
+                and not due[0].attempts
+                and not self._queue[0].attempts
+                and count + len(self._queue[0].batch) <= self._MAX_REQUEST_EVENTS
+            ):
+                due.append(self._queue.popleft())
+                count += len(due[-1].batch)
+            self._queued_events -= count
+            return due
+
+    def _enqueue(self, pending: _PendingBatch, *, front: bool = False) -> None:
+        with self._lock:
+            if front:
+                self._queue.appendleft(pending)
+            else:
+                self._queue.append(pending)
+            self._queued_events += len(pending.batch)
+            self._evict_if_over_bound()
+
+    def _on_failure(
+        self, batches: List[_PendingBatch], result: _Attempt, *, from_queue: bool
+    ) -> None:
+        """Handle one failed request, which carried all of *batches*."""
+        count = sum(len(pending.batch) for pending in batches)
 
         if not result.retryable:
             logger.warning(
@@ -569,6 +604,18 @@ class HttpBatchingEmitter(BatchingEmitter):
             self._note_transient_failure(result, count)
             return
 
+        queued = [self._schedule_retry(p, result, front=from_queue) for p in reversed(batches)]
+        if any(queued):
+            self._note_transient_failure(result, count)
+
+    def _schedule_retry(self, pending: _PendingBatch, result: _Attempt, *, front: bool) -> bool:
+        """Queue *pending* for another attempt. False when its retries are used up."""
+        rate_limited = result.status == 429 and self.retry_enabled
+        if not rate_limited:
+            pending.attempts += 1
+        pending.last_error = result.error
+        count = len(pending.batch)
+
         if pending.attempts > self._max_retries:
             logger.warning(
                 "Dropping %d events after %d failed attempt(s); last error: %s.%s",
@@ -577,18 +624,16 @@ class HttpBatchingEmitter(BatchingEmitter):
                 result.error,
                 self._hint(result),
             )
-            return
+            return False
 
-        delay = self._backoff_delay(pending.attempts, result.retry_after)
+        if rate_limited:
+            delay = max(self._backoff_delay(1, None), result.retry_after or 0.0)
+            delay = min(delay, self._MAX_RATE_LIMIT_WAIT_S)
+            self._paused_until = self._clock() + delay
+        else:
+            delay = self._backoff_delay(pending.attempts, result.retry_after)
         pending.due_at = self._clock() + delay
-        with self._lock:
-            if from_queue:
-                self._queue.appendleft(pending)
-            else:
-                self._queue.append(pending)
-            self._queued_events += count
-            self._evict_if_over_bound()
-        self._note_transient_failure(result, count)
+        self._enqueue(pending, front=front)
         logger.debug(
             "Failed to ship %d events (%s); retry %d/%d in %.1fs.",
             count,
@@ -597,6 +642,7 @@ class HttpBatchingEmitter(BatchingEmitter):
             self._max_retries,
             delay,
         )
+        return True
 
     def _backoff_delay(self, attempts: int, retry_after: Optional[float]) -> float:
         """Exponential in the number of failed attempts, jittered into
