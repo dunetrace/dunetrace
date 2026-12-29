@@ -200,6 +200,40 @@ def test_tool_span_produces_called_and_responded():
     assert called["payload"]["tool_name"] == "search_web"
 
 
+def _tool_responded_for_status(status):
+    root = _span("root", "", "agent", 1_000_000_000_000, 3_000_000_000_000)
+    tool = _span(
+        "t1",
+        "root",
+        "search_web",
+        1_200_000_000_000,
+        1_500_000_000_000,
+        attrs=[_attr("tool.name", "stringValue", "search_web")],
+    )
+    tool["status"] = status
+    events = otlp_to_events([_make_resource_span("t", [root, tool])])
+    return next(e for e in events if e["event_type"] == "tool.responded")["payload"]
+
+
+def test_failed_tool_span_keeps_its_status_message_as_error():
+    """Without it RETRY_STORM's evidence reads errors=[None, ...] and it can
+    never report a failure_reason for an OTLP-ingested run."""
+    payload = _tool_responded_for_status({"code": 2, "message": "payment provider timeout"})
+    assert payload["success"] is False
+    assert payload["error"] == "payment provider timeout"
+
+
+def test_tool_error_is_only_set_for_a_failure_with_a_message():
+    assert "error" not in _tool_responded_for_status({"code": 2})
+    assert "error" not in _tool_responded_for_status({"code": 1, "message": "ignored"})
+
+
+def test_long_tool_error_is_truncated(monkeypatch):
+    monkeypatch.setattr("ingest_svc.config.settings.OTLP_MAX_ATTR_CHARS", 50)
+    payload = _tool_responded_for_status({"code": 2, "message": "x" * 500})
+    assert len(payload["error"]) == 50
+
+
 def test_retrieval_span_produces_called_and_responded():
     root = _span("root", "", "agent", 1_000_000_000_000, 3_000_000_000_000)
     ret = _span(

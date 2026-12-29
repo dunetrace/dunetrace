@@ -617,6 +617,11 @@ def _events_for_trace(trace_id: str, trace: dict) -> list[dict]:
             }
             if tool_output:
                 responded["output"] = tool_output
+            # Same key the SDK sends: RETRY_STORM and UNREAD_TOOL_ERROR report it
+            # as the reason the call failed.
+            error_text = "" if span_ok else _as_text(span.get("status", {}).get("message"))
+            if error_text:
+                responded["error"] = _truncate(error_text)
             events.append(_ev("tool.responded", step, end_ts, responded))
 
         elif kind == "retrieval":

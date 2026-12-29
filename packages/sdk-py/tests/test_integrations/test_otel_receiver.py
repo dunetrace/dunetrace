@@ -38,8 +38,9 @@ class _Ctx:
 
 
 class _Status:
-    def __init__(self, code):
+    def __init__(self, code, description=None):
         self.status_code = code
+        self.description = description
 
 
 class _Span:
@@ -208,6 +209,16 @@ class TestTool:
     def test_tool_failure_recorded(self):
         events = _receive([_child("search", {"tool.name": "search"}, error=True)])
         assert _payload(events, EventType.TOOL_RESPONDED)["success"] is False
+
+    def test_tool_failure_keeps_the_status_description_as_error(self):
+        span = _child("search", {"tool.name": "search"}, error=True)
+        span.status.description = "payment provider timeout"
+        payload = _payload(_receive([span]), EventType.TOOL_RESPONDED)
+        assert payload["error"] == "payment provider timeout"
+
+    def test_tool_failure_without_a_description_has_no_error(self):
+        events = _receive([_child("search", {"tool.name": "search"}, error=True)])
+        assert "error" not in _payload(events, EventType.TOOL_RESPONDED)
 
 
 # ── Retrieval (new in Phase 1) ───────────────────────────────────────────────────
