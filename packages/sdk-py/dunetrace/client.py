@@ -345,7 +345,7 @@ class Dunetrace:
         Content caps and redaction (see ``dunetrace.redaction``):
 
         :param max_field_chars: Per-field character cap on every free-text
-            value the SDK ships — tool args and output, LLM output, retrieval
+            value the SDK ships — tool args, output and errors, LLM output, retrieval
             query/content, memory values, ``input_text`` and ``system_prompt``.
             Default 8192 (env ``DUNETRACE_MAX_FIELD_CHARS``), the same limit the
             OTLP ingest path enforces. A capped field carries

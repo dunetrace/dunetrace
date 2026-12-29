@@ -4,9 +4,9 @@ Content caps and secret redaction for everything the SDK ships off-process.
 Two independent controls, both applied in the emit hooks (``RunContext``) and
 on the ``run.started`` payload (``Dunetrace.run``):
 
-* **Caps** — every free-text field (tool args, tool output, LLM output,
-  retrieval query/content, memory values, ``input_text``, ``system_prompt``) is
-  cut at ``max_field_chars`` (default ``DEFAULT_MAX_FIELD_CHARS``, the same
+* **Caps** — every free-text field (tool args, tool output, tool errors,
+  LLM output, retrieval query/content, memory values, ``input_text``,
+  ``system_prompt``) is cut at ``max_field_chars`` (default ``DEFAULT_MAX_FIELD_CHARS``, the same
   8192 the OTLP ingest path already enforces). A capped field carries two
   sibling wire keys, ``<field>_truncated: true`` and
   ``<field>_original_length: N``; an uncapped field carries neither, so small

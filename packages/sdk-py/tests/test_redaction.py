@@ -361,6 +361,18 @@ class TestWireTruncationMarkers(unittest.TestCase):
         self.assertEqual(tc.output, "o" * self.CAP)
         self.assertEqual(tc.output_length, 300)
 
+    def test_tool_responded_error_capped_with_markers(self):
+        client, emitted = _make_client(max_field_chars=self.CAP)
+        with client.run("agent") as run:
+            run.tool_called("search", {"q": 1})
+            run.tool_responded("search", success=False, error="e" * 300)
+            tc = run.state.tool_calls[0]
+        ev = _wire(client, emitted, EventType.TOOL_RESPONDED)[0]
+        self.assertEqual(ev.payload["error"], "e" * self.CAP)
+        self.assertIs(ev.payload["error_truncated"], True)
+        self.assertEqual(ev.payload["error_original_length"], 300)
+        self.assertEqual(tc.error, "e" * self.CAP)
+
     def test_tool_responded_explicit_output_length_kept(self):
         client, emitted = _make_client(max_field_chars=self.CAP)
         with client.run("agent") as run:

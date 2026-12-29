@@ -670,6 +670,8 @@ class RunContext:
             "latency_ms": latency_ms,
         }
         capped_output = put_capped(payload, "output", output, self._max_chars())
+        if error_text:
+            error_text = put_capped(payload, "error", error_text, self._max_chars())
         # Back-fill success, error, and output on the most recent matching ToolCall.
         # _error_count increments only when a ToolCall is actually found and back-filled
         # so the running total stays in sync with the full-scan baseline in build_metrics.
@@ -684,8 +686,6 @@ class RunContext:
                 if not success:
                     self._error_count += 1
                 break
-        if error_text:
-            payload["error"] = error_text
         self._emit(EventType.TOOL_RESPONDED, payload, advance=False, send=send)
 
     # ── Retrieval hooks (RAG) ─────────────────────────────────────────────────
