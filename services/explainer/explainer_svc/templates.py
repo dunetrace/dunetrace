@@ -2727,8 +2727,8 @@ def explain_cost_budget_exceeded(signal: FailureSignal) -> Explanation:
 
     cost_str = _usd(cost) if isinstance(cost, (int, float)) else "more than its budget"
     limit_str = _usd(limit) if isinstance(limit, (int, float)) else "configured"
-    if cost_str == limit_str and isinstance(cost, (int, float)):
-        cost_str = _usd(cost, digits=6)  # over by less than $0.0001: show it
+    if cost_str == limit_str:  # over by less than $0.0001: show it
+        cost_str, limit_str = _usd(cost, digits=6), _usd(limit, digits=6)
     policy_limit = limit if isinstance(limit, (int, float)) else 0.50
 
     return Explanation(
