@@ -3292,9 +3292,10 @@ class CostBudgetExceededDetector(BaseDetector):
     SEVERITY = Severity.MEDIUM
     MAX_COST_USD = 0.50
 
-    # The total is compared after rounding, so calls that add up to exactly the
-    # limit (20 x $0.025 sums to 0.5000000000000001) do not fire.
-    _COST_PRECISION = 9
+    # The total is rounded to a millionth of a dollar before it is compared, so
+    # calls that add up to exactly the limit (20 x $0.025 sums to
+    # 0.5000000000000001) do not fire, and the evidence shows the compared value.
+    _COST_PRECISION = 6
 
     def __init__(self, **overrides: object) -> None:
         super().__init__(**overrides)
@@ -3332,7 +3333,7 @@ class CostBudgetExceededDetector(BaseDetector):
                 _scale_confidence(cost / self.MAX_COST_USD) if self.MAX_COST_USD > 0 else 1.0
             ),
             evidence={
-                "estimated_cost_usd": round(cost, 6),
+                "estimated_cost_usd": cost,
                 "max_cost_usd": self.MAX_COST_USD,
                 "total_tokens": sum(p + c for p, c in tokens_by_model.values()),
                 # The model that cost the most, when the run used several.

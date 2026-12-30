@@ -2710,10 +2710,10 @@ def explain_runaway_iteration(signal: FailureSignal) -> Explanation:
 # COST_BUDGET_EXCEEDED
 
 
-def _usd(amount: float) -> str:
+def _usd(amount: float, digits: int = 4) -> str:
     """At least cents, with more digits where cents would hide the difference:
     0.5 -> $0.50, 0.501 -> $0.501, 0.001 -> $0.001."""
-    text = f"{amount:.4f}" if amount >= 0.01 else f"{amount:.6f}"
+    text = f"{amount:.{digits}f}" if amount >= 0.01 else f"{amount:.6f}"
     whole, decimals = text.split(".")
     return f"${whole}.{decimals.rstrip('0').ljust(2, '0')}"
 
@@ -2727,6 +2727,8 @@ def explain_cost_budget_exceeded(signal: FailureSignal) -> Explanation:
 
     cost_str = _usd(cost) if isinstance(cost, (int, float)) else "more than its budget"
     limit_str = _usd(limit) if isinstance(limit, (int, float)) else "configured"
+    if cost_str == limit_str and isinstance(cost, (int, float)):
+        cost_str = _usd(cost, digits=6)  # over by less than $0.0001: show it
     policy_limit = limit if isinstance(limit, (int, float)) else 0.50
 
     return Explanation(

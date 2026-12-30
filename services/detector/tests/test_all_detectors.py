@@ -2842,9 +2842,9 @@ class TestCostBudgetExceededDetector(unittest.TestCase):
             with self.subTest(calls=calls):
                 call = self._call(prompt, completion)
                 self.assertIsNone(self.d.on_run_completion(self._state(*[call] * calls)))
-                self.assertIsNotNone(
-                    self.d.on_run_completion(self._state(*[call] * calls, self._call(1, 0)))
-                )
+                over = self.d.on_run_completion(self._state(*[call] * calls, self._call(1, 0)))
+                # The evidence must still show that the run was over.
+                self.assertGreater(over.evidence["estimated_cost_usd"], 0.50)
 
     def test_does_not_fire_without_llm_calls_or_token_counts(self):
         self.assertIsNone(self.d.on_run_completion(self._state()))

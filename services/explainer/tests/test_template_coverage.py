@@ -249,6 +249,7 @@ class TestTemplateCoverage(unittest.TestCase):
             return TEMPLATES[ft](_signal(ft, evidence))
 
         self.assertIn("$0.501 against the $0.50 per-run", explain(0.501, 0.5).title)
+        self.assertIn("$0.500003 against the $0.50 per-run", explain(0.500003, 0.5).title)
         small = explain(0.0035, 0.001)
         self.assertIn("$0.0035 against the $0.001 per-run", small.title)
         # Doubling the limit must not round it down to zero.
