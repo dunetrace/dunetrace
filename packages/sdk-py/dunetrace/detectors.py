@@ -3292,10 +3292,11 @@ class CostBudgetExceededDetector(BaseDetector):
     SEVERITY = Severity.MEDIUM
     MAX_COST_USD = 0.50
 
-    # The total is rounded to a millionth of a dollar before it is compared, so
-    # calls that add up to exactly the limit (20 x $0.025 sums to
-    # 0.5000000000000001) do not fire, and the evidence shows the compared value.
-    _COST_PRECISION = 6
+    # Rounding removes only float-summing noise (20 x $0.025 sums to
+    # 0.5000000000000001), so calls that add up to exactly the limit do not fire.
+    # One token costs far more than this precision. The evidence shows the same
+    # value that was compared.
+    _COST_PRECISION = 9
 
     def __init__(self, **overrides: object) -> None:
         super().__init__(**overrides)

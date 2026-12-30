@@ -2870,6 +2870,13 @@ class TestCostBudgetExceededDetector(unittest.TestCase):
         self.assertEqual(d.on_run_completion(self._state(self._call(100, 100))).confidence, 1.0)
         self.assertIsNone(d.on_run_completion(self._state()))
 
+    def test_does_not_round_a_cost_up_over_the_budget(self):
+        state = self._state(self._call(100_000, 0), self._call(100_001, 0))  # $0.5000025
+        for limit, fires in ((0.5000026, False), (0.5000025, False), (0.5000024, True)):
+            with self.subTest(limit=limit):
+                sig = CostBudgetExceededDetector(MAX_COST_USD=limit).on_run_completion(state)
+                self.assertEqual(sig is not None, fires)
+
     def test_rejects_a_budget_that_is_not_a_finite_number(self):
         """`max_cost_usd: 1e-3` reaches the detector as a string. Raising here
         makes the worker log it and use the default instead of failing per run."""

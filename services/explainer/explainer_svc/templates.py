@@ -2713,7 +2713,9 @@ def explain_runaway_iteration(signal: FailureSignal) -> Explanation:
 def _usd(amount: float, digits: int = 4) -> str:
     """At least cents, with more digits where cents would hide the difference:
     0.5 -> $0.50, 0.501 -> $0.501, 0.001 -> $0.001."""
-    text = f"{amount:.{digits}f}" if amount >= 0.01 else f"{amount:.6f}"
+    if amount < 0.01:
+        digits = max(digits, 6)
+    text = f"{amount:.{digits}f}"
     whole, decimals = text.split(".")
     return f"${whole}.{decimals.rstrip('0').ljust(2, '0')}"
 
@@ -2727,9 +2729,25 @@ def explain_cost_budget_exceeded(signal: FailureSignal) -> Explanation:
 
     cost_str = _usd(cost) if isinstance(cost, (int, float)) else "more than its budget"
     limit_str = _usd(limit) if isinstance(limit, (int, float)) else "configured"
-    if cost_str == limit_str:  # over by less than $0.0001: show it
-        cost_str, limit_str = _usd(cost, digits=6), _usd(limit, digits=6)
+    if cost_str == limit_str:  # over by less than the digits shown: show them all
+        cost_str, limit_str = _usd(cost, digits=9), _usd(limit, digits=9)
     policy_limit = limit if isinstance(limit, (int, float)) else 0.50
+
+    # A limit of 0 means "report any spend", so there is no higher one to suggest.
+    raise_limit = []
+    if policy_limit > 0:
+        raise_limit = [
+            CodeFix(
+                description="If this agent is meant to cost more, raise its own limit",
+                language="yaml",
+                code=(
+                    "# detectors.yml\n"
+                    f"{signal.agent_id}:\n"
+                    "  cost_budget_exceeded:\n"
+                    f"    max_cost_usd: {_usd(policy_limit * 2, digits=9)[1:]}"
+                ),
+            ),
+        ]
 
     return Explanation(
         **_base(signal),
@@ -2769,17 +2787,8 @@ def explain_cost_budget_exceeded(signal: FailureSignal) -> Explanation:
                     ")"
                 ),
             ),
-            CodeFix(
-                description="If this agent is meant to cost more, raise its own limit",
-                language="yaml",
-                code=(
-                    "# detectors.yml\n"
-                    f"{signal.agent_id}:\n"
-                    "  cost_budget_exceeded:\n"
-                    f"    max_cost_usd: {_usd(policy_limit * 2)[1:]}"
-                ),
-            ),
-        ],
+        ]
+        + raise_limit,
     )
 
 

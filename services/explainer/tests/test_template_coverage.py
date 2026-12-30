@@ -251,10 +251,13 @@ class TestTemplateCoverage(unittest.TestCase):
         self.assertIn("$0.501 against the $0.50 per-run", explain(0.501, 0.5).title)
         self.assertIn("$0.500003 against the $0.50 per-run", explain(0.500003, 0.5).title)
         self.assertIn("$0.50006 against the $0.500059 per-run", explain(0.50006, 0.500059).title)
+        self.assertIn("$0.50006 against the $0.5000599 per", explain(0.50006, 0.5000599).title)
         small = explain(0.0035, 0.001)
         self.assertIn("$0.0035 against the $0.001 per-run", small.title)
         # Doubling the limit must not round it down to zero.
         self.assertIn("max_cost_usd: 0.002", small.suggested_fixes[1].code)
+        # A zero limit cannot be doubled, so only the policy is suggested.
+        self.assertEqual(len(explain(0.5, 0).suggested_fixes), 1)
 
     def test_every_producible_failure_type_has_a_template(self):
         missing = [
