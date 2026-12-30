@@ -2710,6 +2710,14 @@ def explain_runaway_iteration(signal: FailureSignal) -> Explanation:
 # COST_BUDGET_EXCEEDED
 
 
+def _usd(amount: float) -> str:
+    """At least cents, with more digits where cents would hide the difference:
+    0.5 -> $0.50, 0.501 -> $0.501, 0.001 -> $0.001."""
+    text = f"{amount:.4f}" if amount >= 0.01 else f"{amount:.6f}"
+    whole, decimals = text.split(".")
+    return f"${whole}.{decimals.rstrip('0').ljust(2, '0')}"
+
+
 def explain_cost_budget_exceeded(signal: FailureSignal) -> Explanation:
     ev = signal.evidence
     cost = ev.get("estimated_cost_usd")
@@ -2717,8 +2725,8 @@ def explain_cost_budget_exceeded(signal: FailureSignal) -> Explanation:
     tokens = ev.get("total_tokens")
     model = ev.get("model")
 
-    cost_str = f"${cost:.2f}" if isinstance(cost, (int, float)) else "more than its budget"
-    limit_str = f"${limit:.2f}" if isinstance(limit, (int, float)) else "configured"
+    cost_str = _usd(cost) if isinstance(cost, (int, float)) else "more than its budget"
+    limit_str = _usd(limit) if isinstance(limit, (int, float)) else "configured"
     policy_limit = limit if isinstance(limit, (int, float)) else 0.50
 
     return Explanation(
@@ -2727,7 +2735,7 @@ def explain_cost_budget_exceeded(signal: FailureSignal) -> Explanation:
         what=(
             f"This run's LLM calls cost an estimated {cost_str}, above the {limit_str} "
             f"limit for a single run. "
-            + (f"Most of it was spent on `{model}`. " if model else "")
+            + (f"The largest share was spent on `{model}`. " if model else "")
             + "The limit applies however the run ended, so the run may well have "
             "finished normally and returned a good answer."
         ),
@@ -2766,7 +2774,7 @@ def explain_cost_budget_exceeded(signal: FailureSignal) -> Explanation:
                     "# detectors.yml\n"
                     f"{signal.agent_id}:\n"
                     "  cost_budget_exceeded:\n"
-                    f"    max_cost_usd: {policy_limit * 2:.2f}"
+                    f"    max_cost_usd: {_usd(policy_limit * 2)[1:]}"
                 ),
             ),
         ],

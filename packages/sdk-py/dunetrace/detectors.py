@@ -3292,8 +3292,19 @@ class CostBudgetExceededDetector(BaseDetector):
     SEVERITY = Severity.MEDIUM
     MAX_COST_USD = 0.50
 
+    # The total is compared after rounding, so calls that add up to exactly the
+    # limit (20 x $0.025 sums to 0.5000000000000001) do not fire.
+    _COST_PRECISION = 9
+
+    def __init__(self, **overrides: object) -> None:
+        super().__init__(**overrides)
+        limit = self.MAX_COST_USD
+        # YAML reads `1e-3` as a string; `not limit >= 0` also rejects NaN.
+        if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not limit >= 0:
+            raise ValueError("MAX_COST_USD must be a number >= 0")
+
     def on_run_completion(self, state: RunState) -> Optional[FailureSignal]:
-        cost = compute_run_cost(state.llm_calls)
+        cost = round(compute_run_cost(state.llm_calls), self._COST_PRECISION)
         if cost <= self.MAX_COST_USD:
             return None
 

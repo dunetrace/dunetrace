@@ -2836,6 +2836,16 @@ class TestCostBudgetExceededDetector(unittest.TestCase):
     def test_does_not_fire_at_exactly_the_budget(self):
         self.assertIsNone(self.d.on_run_completion(self._state(self._call(200_000, 0))))
 
+    def test_does_not_fire_when_many_calls_add_up_to_exactly_the_budget(self):
+        """Both sums come out just above 0.5 in floating point."""
+        for calls, prompt, completion in ((20, 10_000, 0), (50, 0, 1_000)):
+            with self.subTest(calls=calls):
+                call = self._call(prompt, completion)
+                self.assertIsNone(self.d.on_run_completion(self._state(*[call] * calls)))
+                self.assertIsNotNone(
+                    self.d.on_run_completion(self._state(*[call] * calls, self._call(1, 0)))
+                )
+
     def test_does_not_fire_without_llm_calls_or_token_counts(self):
         self.assertIsNone(self.d.on_run_completion(self._state()))
         self.assertIsNone(self.d.on_run_completion(self._state(self._call(None, None))))
@@ -2859,6 +2869,13 @@ class TestCostBudgetExceededDetector(unittest.TestCase):
         d = CostBudgetExceededDetector(MAX_COST_USD=0)
         self.assertEqual(d.on_run_completion(self._state(self._call(100, 100))).confidence, 1.0)
         self.assertIsNone(d.on_run_completion(self._state()))
+
+    def test_rejects_a_budget_that_is_not_a_number(self):
+        """`max_cost_usd: 1e-3` reaches the detector as a string. Raising here
+        makes the worker log it and use the default instead of failing per run."""
+        for bad in ("1e-3", None, True, -1, float("nan")):
+            with self.subTest(value=bad), self.assertRaises(ValueError):
+                CostBudgetExceededDetector(MAX_COST_USD=bad)
 
     def test_may_fire_together_with_cost_spike_and_runaway_iteration(self):
         state = self._state(self._call(100_000, 100_000))
