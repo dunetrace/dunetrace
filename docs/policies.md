@@ -83,7 +83,7 @@ below) can only ever match a **structural** detector signal — never a
 choice; it's true by construction: `trigger="signal"`
 runs the SDK's own in-process detector battery
 (`dunetrace.detectors.run_detectors` over the per-agent list built from
-`GET /v1/detector-config` — the 34 in-path detectors of the 38 in
+`GET /v1/detector-config` — the 35 in-path detectors of the 39 in
 [docs/detectors.md](detectors.md), with the server's `detectors.yml`
 thresholds, packs and P75 baselines applied, or the `TIER1_DETECTORS` class
 defaults until that first fetch succeeds) synchronously, inside your

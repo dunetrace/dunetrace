@@ -167,6 +167,12 @@ REAL_EVIDENCE = {
         "cost_exceeded": True,
         "recent_messages_checked": 10,
     },
+    FailureType.COST_BUDGET_EXCEEDED: {
+        "estimated_cost_usd": 1.75,
+        "max_cost_usd": 0.5,
+        "total_tokens": 160000,
+        "model": "gpt-4o",
+    },
     FailureType.MODEL_FALLBACK_DRIFT: {
         "from_model": "gpt-4o",
         "to_model": "gpt-4o-mini",
@@ -274,6 +280,7 @@ class TestTemplatesRunOnRealEvidence(unittest.TestCase):
             FailureType.TOOL_ARGUMENT_FABRICATION: "acct_99213",
             FailureType.RETRIEVED_CONTENT_INJECTION: "policy.pdf",
             FailureType.MODEL_FALLBACK_DRIFT: "gpt-4o-mini",
+            FailureType.COST_BUDGET_EXCEEDED: "$1.75",
             FailureType.MEMORY_POISONING: "user_prefs",
             FailureType.MEMORY_GROWTH_PATTERN: "user_prefs",
             FailureType.DELEGATION_LOOP: "planner",

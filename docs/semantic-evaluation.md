@@ -19,7 +19,7 @@ for the full explanation.
 
 If you're looking for the structural detectors instead (Tool Loop, Retry
 Storm, Cost Spike, and the rest — the ones that can and do fire policies),
-see [docs/detectors.md](detectors.md). There are 38 of them; the 34 that can
+see [docs/detectors.md](detectors.md). There are 39 of them; the 35 that can
 be evaluated in-path are the ones `trigger="signal"` policies can match.
 
 ---

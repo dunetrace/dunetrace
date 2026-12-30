@@ -88,6 +88,7 @@ BUILTIN_DETECTOR_KEYS: frozenset[str] = frozenset(
         "agent_handoff_failure",
         "handoff_context_loss",
         "runaway_iteration",
+        "cost_budget_exceeded",
         "model_fallback_drift",
         "memory_poisoning",
         "memory_growth_pattern",
@@ -197,6 +198,7 @@ _PARAM_MAP: dict[str, dict[str, str]] = {
         "lookback_messages": "LOOKBACK_MESSAGES",
         "case_sensitive": "CASE_SENSITIVE",
     },
+    "cost_budget_exceeded": {"max_cost_usd": "MAX_COST_USD"},
     "memory_poisoning": {
         "poison_phrases": "POISON_PHRASES",
         "case_sensitive": "CASE_SENSITIVE",

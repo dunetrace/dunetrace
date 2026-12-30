@@ -2707,6 +2707,72 @@ def explain_runaway_iteration(signal: FailureSignal) -> Explanation:
     )
 
 
+# COST_BUDGET_EXCEEDED
+
+
+def explain_cost_budget_exceeded(signal: FailureSignal) -> Explanation:
+    ev = signal.evidence
+    cost = ev.get("estimated_cost_usd")
+    limit = ev.get("max_cost_usd")
+    tokens = ev.get("total_tokens")
+    model = ev.get("model")
+
+    cost_str = f"${cost:.2f}" if isinstance(cost, (int, float)) else "more than its budget"
+    limit_str = f"${limit:.2f}" if isinstance(limit, (int, float)) else "configured"
+    policy_limit = limit if isinstance(limit, (int, float)) else 0.50
+
+    return Explanation(
+        **_base(signal),
+        title=f"Cost budget exceeded: {cost_str} against the {limit_str} per-run limit",
+        what=(
+            f"This run's LLM calls cost an estimated {cost_str}, above the {limit_str} "
+            f"limit for a single run. "
+            + (f"Most of it was spent on `{model}`. " if model else "")
+            + "The limit applies however the run ended, so the run may well have "
+            "finished normally and returned a good answer."
+        ),
+        why_it_matters=(
+            "A run that succeeds raises no error, so overspending on it goes unnoticed "
+            "until the invoice arrives. The limit is fixed rather than learned from this "
+            "agent's history, so it also catches an agent that has always been too "
+            "expensive. The cost is an estimate from list prices: caching, batching and "
+            "negotiated rates change the real bill, and a model missing from the price "
+            "table is priced at a default rate."
+        ),
+        evidence_summary=(
+            f"Estimated cost: {cost_str} (limit {limit_str}). "
+            + (f"Tokens: {tokens:,}. " if isinstance(tokens, int) else "")
+            + (f"Most expensive model: `{model}`. " if model else "")
+            + f"Confidence: {int(signal.confidence * 100)}%."
+        ),
+        suggested_fixes=[
+            CodeFix(
+                description="Stop a run once it goes over the limit, with a Dunetrace policy",
+                language="python",
+                code=(
+                    "dt.add_policy(\n"
+                    "    name='per-run cost cap',\n"
+                    f"    agent_id={signal.agent_id!r},\n"
+                    "    condition={'trigger': 'cost_usd', 'operator': 'gt', "
+                    f"'value': {policy_limit}}},\n"
+                    "    action={'type': 'stop'},\n"
+                    ")"
+                ),
+            ),
+            CodeFix(
+                description="If this agent is meant to cost more, raise its own limit",
+                language="yaml",
+                code=(
+                    "# detectors.yml\n"
+                    f"{signal.agent_id}:\n"
+                    "  cost_budget_exceeded:\n"
+                    f"    max_cost_usd: {policy_limit * 2:.2f}"
+                ),
+            ),
+        ],
+    )
+
+
 # MODEL_FALLBACK_DRIFT
 
 
@@ -3469,6 +3535,7 @@ TEMPLATES: Dict[FailureType, Callable[[FailureSignal], Explanation]] = {
     FailureType.HANDOFF_CONTEXT_LOSS: explain_handoff_context_loss,
     FailureType.AGENT_HANDOFF_FAILURE: explain_agent_handoff_failure,
     FailureType.RUNAWAY_ITERATION: explain_runaway_iteration,
+    FailureType.COST_BUDGET_EXCEEDED: explain_cost_budget_exceeded,
     FailureType.MODEL_FALLBACK_DRIFT: explain_model_fallback_drift,
     FailureType.MEMORY_POISONING: explain_memory_poisoning,
     FailureType.MEMORY_GROWTH_PATTERN: explain_memory_growth_pattern,

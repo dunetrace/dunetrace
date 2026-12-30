@@ -48,6 +48,7 @@ _CODE_CHANGE_TYPES = frozenset(
         "LLM_TRUNCATION_LOOP",
         "FIRST_STEP_FAILURE",
         "COST_SPIKE",
+        "COST_BUDGET_EXCEEDED",
         "SESSION_LATENCY",
     }
 )

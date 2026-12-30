@@ -47,6 +47,7 @@ from dunetrace.models import (
 )
 from dunetrace.finish_reasons import is_natural_stop, is_truncated
 from dunetrace.policies import compute_run_cost
+from dunetrace.pricing import estimate_cost
 
 logger = logging.getLogger("dunetrace.detectors")
 
@@ -3262,6 +3263,69 @@ class RunawayIterationDetector(BaseDetector):
         )
 
 
+# ── COST_BUDGET_EXCEEDED ──────────────────────────────────────────────────────
+
+
+class CostBudgetExceededDetector(BaseDetector):
+    """
+    A run's estimated LLM cost is above a fixed dollar limit, however the run
+    ended. The case it exists for is a run that finishes normally with a good
+    answer and costs far more than it should, which often nothing else reports.
+
+    Distinct from COST_SPIKE (tokens against this agent's own learned baseline)
+    and from RUNAWAY_ITERATION (which has a cost ceiling too, but stays quiet
+    once the run shows any sign of concluding). It may fire alongside either;
+    they mean different things.
+
+    Cost is dunetrace.policies.compute_run_cost(state.llm_calls), the estimate
+    the cost_usd policy trigger and the dashboard use: list prices, with
+    dunetrace.pricing.DEFAULT_PRICE for a model the table does not know. That
+    makes it an estimate, not the bill, so confidence grows with the overshoot.
+
+    total_tokens is prompt + completion, the tokens the cost was priced from.
+    Reasoning tokens are already part of completion_tokens.
+
+    Tunable: MAX_COST_USD (default 0.50). A run at exactly the limit is within it.
+    """
+
+    name = "COST_BUDGET_EXCEEDED"
+    SEVERITY = Severity.MEDIUM
+    MAX_COST_USD = 0.50
+
+    def on_run_completion(self, state: RunState) -> Optional[FailureSignal]:
+        cost = compute_run_cost(state.llm_calls)
+        if cost <= self.MAX_COST_USD:
+            return None
+
+        # Tokens per model, so each model is priced once however many calls it made.
+        tokens_by_model: Dict[str, tuple[int, int]] = {}
+        for call in state.llm_calls:
+            prompt, completion = tokens_by_model.get(call.model or "unknown", (0, 0))
+            tokens_by_model[call.model or "unknown"] = (
+                prompt + (call.prompt_tokens or 0),
+                completion + (call.completion_tokens or 0),
+            )
+
+        return FailureSignal(
+            failure_type=FailureType.COST_BUDGET_EXCEEDED,
+            severity=self.SEVERITY,
+            run_id=state.run_id,
+            agent_id=state.agent_id,
+            agent_version=state.agent_version,
+            step_index=state.current_step,
+            confidence=(
+                _scale_confidence(cost / self.MAX_COST_USD) if self.MAX_COST_USD > 0 else 1.0
+            ),
+            evidence={
+                "estimated_cost_usd": round(cost, 6),
+                "max_cost_usd": self.MAX_COST_USD,
+                "total_tokens": sum(p + c for p, c in tokens_by_model.values()),
+                # The model that cost the most, when the run used several.
+                "model": max(tokens_by_model, key=lambda m: estimate_cost(m, *tokens_by_model[m])),
+            },
+        )
+
+
 # ── MODEL_FALLBACK_DRIFT ──────────────────────────────────────────────────────
 
 
@@ -5556,6 +5620,7 @@ TIER1_DETECTORS: List[BaseDetector] = [
     RetrievedContentInjectionDetector(),
     AgentHandoffFailureDetector(),
     RunawayIterationDetector(),
+    CostBudgetExceededDetector(),
     ModelFallbackDriftDetector(),
     MemoryPoisonedDetector(),
     # In-path instance, deliberately NOT the class defaults. Benchmarking against
@@ -5590,7 +5655,7 @@ TIER1_DETECTORS: List[BaseDetector] = [
 PROMPT_INJECTION_DETECTOR = PromptInjectionDetector()
 
 # detectors.yml section key → detector class, one entry per built-in detector
-# (all 38). The single source of that mapping: the server-side worker's
+# (all 39). The single source of that mapping: the server-side worker's
 # ``detector_svc.detectors._DETECTOR_CLASSES`` is an alias of this dict, and
 # the SDK's ``dunetrace.detector_config.build_detectors`` reads the server's
 # ``GET /v1/detector-config`` response through it, so a threshold keyed by
@@ -5629,6 +5694,7 @@ DETECTOR_KEYS: Dict[str, type[BaseDetector]] = {
     "agent_handoff_failure": AgentHandoffFailureDetector,
     "handoff_context_loss": HandoffContextLossDetector,
     "runaway_iteration": RunawayIterationDetector,
+    "cost_budget_exceeded": CostBudgetExceededDetector,
     "model_fallback_drift": ModelFallbackDriftDetector,
     "memory_poisoning": MemoryPoisonedDetector,
     "memory_growth_pattern": MemoryGrowthPatternDetector,

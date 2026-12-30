@@ -15,14 +15,14 @@ false-positive cost of detectors that don't apply to them.
 
 There are three kinds of detector in Dunetrace; packs are the middle one:
 
-- **Built-in detectors** — the always-on battery (38 of them) that runs for
+- **Built-in detectors** — the always-on battery (39 of them) that runs for
   every org on every completed run. Packs never change these; they always run.
-  Thirty-four also belong to the SDK's runtime `TIER1_DETECTORS` battery; the
+  Thirty-five also belong to the SDK's runtime `TIER1_DETECTORS` battery; the
   raw-input `PROMPT_INJECTION_SIGNAL` scan is the separate pre-run, in-path
   check. Thirty are live for customer alerts; `INSTRUMENTATION_DEGRADED`,
   `OVERSIZED_TOOL_ARGUMENTS`, `SCATTERSHOT_TOOL_USE`, `UNRESOLVED_AMBIGUITY`,
   `RAG_QUALITY_DEGRADATION`, `MALFORMED_TOOL_CALL`,
-  `UNDECLARED_TOOL_CALL` and `MEMORY_GROWTH_PATTERN`
+  `UNDECLARED_TOOL_CALL`, `MEMORY_GROWTH_PATTERN` and `COST_BUDGET_EXCEEDED`
   remain in shadow mode.
   See [detectors.md](../detectors.md).
 - **Pack detectors** — first-party, Dunetrace-owned, activated per org as a
