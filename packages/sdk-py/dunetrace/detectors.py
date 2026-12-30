@@ -3299,9 +3299,13 @@ class CostBudgetExceededDetector(BaseDetector):
     def __init__(self, **overrides: object) -> None:
         super().__init__(**overrides)
         limit = self.MAX_COST_USD
-        # YAML reads `1e-3` as a string; `not limit >= 0` also rejects NaN.
-        if isinstance(limit, bool) or not isinstance(limit, (int, float)) or not limit >= 0:
-            raise ValueError("MAX_COST_USD must be a number >= 0")
+        # YAML reads `1e-3` as a string, and accepts `.inf` and `.nan`.
+        if (
+            isinstance(limit, bool)
+            or not isinstance(limit, (int, float))
+            or not 0 <= limit < float("inf")
+        ):
+            raise ValueError("MAX_COST_USD must be a finite number >= 0")
 
     def on_run_completion(self, state: RunState) -> Optional[FailureSignal]:
         cost = round(compute_run_cost(state.llm_calls), self._COST_PRECISION)
