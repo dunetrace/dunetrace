@@ -14,17 +14,19 @@ import sys
 import os
 import time
 import unittest
-from unittest.mock import patch, AsyncMock
+from unittest.mock import patch, AsyncMock, MagicMock
 
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
 for _p in [
     os.path.join(_ROOT, "packages/sdk-py"),
+    os.path.join(_ROOT, "packages/schemas-py"),
     os.path.join(_ROOT, "services/ingest"),
 ]:
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-from ingest_svc.rate_limiter import RateLimiter
+from dunetrace_schemas.keys import KEY_LOOKUP_RETRY_AFTER_S
+from ingest_svc.rate_limiter import _CACHE_TTL, RateLimiter
 
 
 class TestRateLimiterAllow(unittest.IsolatedAsyncioTestCase):
@@ -524,6 +526,174 @@ class TestAgentQuotaCache(unittest.IsolatedAsyncioTestCase):
             pct_b = await limiter._get_agent_quota_pct("key1", "agent-b")
         self.assertEqual(pct_a, 0.5)
         self.assertEqual(pct_b, 0.20)
+
+
+class _FakeTime:
+    """Stands in for the limiter's `time` module, so TTLs need no sleeping."""
+
+    def __init__(self):
+        self.now = 10_000.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def time(self) -> float:
+        return self.now
+
+
+class TestUnavailableLookupIsNotPolicy(unittest.IsolatedAsyncioTestCase):
+    """A lookup that could not run says nothing about the key's limits. It must
+    not be cached as the default, or replace a value that was really read."""
+
+    KEY = "dt_live_synthetic"
+
+    def setUp(self):
+        self.clock = _FakeTime()
+        patcher = patch("ingest_svc.rate_limiter.time", self.clock)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.limiter = RateLimiter(default_rpm=600)
+        self.conn = MagicMock()
+        self.conn.fetchrow = AsyncMock()
+        pool = MagicMock()
+        pool.acquire.return_value.__aenter__ = AsyncMock(return_value=self.conn)
+        pool.acquire.return_value.__aexit__ = AsyncMock(return_value=False)
+        patcher = patch("ingest_svc.db.postgres._pool", pool)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _db(self, result):
+        """Point every query at one result: a row, None (no row) or an error."""
+        self.conn.fetchrow.reset_mock()
+        if isinstance(result, Exception):
+            self.conn.fetchrow.side_effect = result
+        else:
+            self.conn.fetchrow.side_effect = None
+            self.conn.fetchrow.return_value = result
+
+    def _lookups(self):
+        """(read, row, value, default) for the rpm and the agent quota."""
+        return {
+            "rpm": (lambda: self.limiter._get_rpm(self.KEY), {"rate_limit_rpm": 30}, 30, 600),
+            "quota": (
+                lambda: self.limiter._get_agent_quota_pct(self.KEY, "agent-a"),
+                {"quota_pct": 0.5},
+                0.5,
+                0.20,
+            ),
+        }
+
+    async def test_real_value_is_used_once_the_database_is_back(self):
+        for name, (read, row, value, default) in self._lookups().items():
+            with self.subTest(name):
+                self.limiter = RateLimiter(default_rpm=600)
+                self._db(TimeoutError())
+                self.assertEqual(await read(), default)
+                self._db(row)
+                self.clock.now += KEY_LOOKUP_RETRY_AFTER_S + 0.1
+                self.assertEqual(await read(), value)
+
+    async def test_no_pool_is_not_cached_either(self):
+        for name, (read, row, value, default) in self._lookups().items():
+            with self.subTest(name):
+                self.limiter = RateLimiter(default_rpm=600)
+                with patch("ingest_svc.db.postgres._pool", None):
+                    self.assertEqual(await read(), default)
+                self._db(row)
+                self.clock.now += KEY_LOOKUP_RETRY_AFTER_S + 0.1
+                self.assertEqual(await read(), value)
+
+    async def test_expired_value_survives_an_outage(self):
+        for name, (read, row, value, _) in self._lookups().items():
+            with self.subTest(name):
+                self.limiter = RateLimiter(default_rpm=600)
+                self._db(row)
+                self.assertEqual(await read(), value)
+                self.clock.now += _CACHE_TTL + 1
+                self._db(TimeoutError())
+                self.assertEqual(await read(), value)
+
+    async def test_late_failure_does_not_replace_a_newer_value(self):
+        for name, (read, row, value, _) in self._lookups().items():
+            with self.subTest(name):
+                self.limiter = RateLimiter(default_rpm=600)
+                started, release = asyncio.Event(), asyncio.Event()
+
+                async def hang_then_fail(*_args, **_kwargs):
+                    started.set()
+                    await release.wait()
+                    raise TimeoutError
+
+                self.conn.fetchrow.side_effect = hang_then_fail
+                slow = asyncio.create_task(read())
+                await asyncio.wait_for(started.wait(), 5)
+                self._db(row)
+                self.assertEqual(await read(), value)
+                release.set()
+                self.assertEqual(await slow, value)
+                self.assertEqual(await read(), value)
+
+    async def test_slow_success_does_not_replace_a_newer_value(self):
+        for name, (read, row, value, _) in self._lookups().items():
+            with self.subTest(name):
+                self.limiter = RateLimiter(default_rpm=600)
+                started, release = asyncio.Event(), asyncio.Event()
+
+                async def slow_old_answer(*_args, **_kwargs):
+                    started.set()
+                    await release.wait()
+                    return None
+
+                self.conn.fetchrow.side_effect = slow_old_answer
+                slow = asyncio.create_task(read())
+                await asyncio.wait_for(started.wait(), 5)
+                self.clock.now += 1
+                self._db(row)
+                self.assertEqual(await read(), value)
+                release.set()
+                await slow
+                self.assertEqual(await read(), value)
+
+    async def test_confirmed_missing_row_is_cached_for_the_full_ttl(self):
+        for name, (read, row, value, default) in self._lookups().items():
+            with self.subTest(name):
+                self.limiter = RateLimiter(default_rpm=600)
+                self._db(None)
+                self.assertEqual(await read(), default)
+                self._db(row)
+                self.clock.now += _CACHE_TTL - 1
+                self.assertEqual(await read(), default)
+                self.conn.fetchrow.assert_not_called()
+                self.clock.now += 2
+                self.assertEqual(await read(), value)
+
+    async def test_one_failure_pauses_both_lookups_for_that_key_only(self):
+        """Each lookup can cost seconds on a hung database, and they run ahead
+        of the auth check, so they must not all be repeated per request."""
+        self._db(TimeoutError())
+        await self.limiter.is_allowed(self.KEY, "agent-a")
+        await self.limiter.is_allowed(self.KEY, "agent-b")
+        self.assertEqual(self.conn.fetchrow.await_count, 1)
+        await self.limiter.is_allowed("another-key")
+        self.assertEqual(self.conn.fetchrow.await_count, 2)
+
+    async def test_pause_starts_when_the_lookup_fails_not_when_it_starts(self):
+        async def slow_failure(*_args, **_kwargs):
+            self.clock.now += KEY_LOOKUP_RETRY_AFTER_S + 1
+            raise TimeoutError
+
+        self.conn.fetchrow.side_effect = slow_failure
+        await self.limiter._get_rpm(self.KEY)
+        await self.limiter._get_rpm(self.KEY)
+        self.assertEqual(self.conn.fetchrow.await_count, 1)
+
+    async def test_evict_stale_clears_the_pause(self):
+        self._db(TimeoutError())
+        await self.limiter.is_allowed(self.KEY, "agent-a")
+        self.assertIn(self.KEY, self.limiter._lookup_paused_until)
+        self.clock.now += 121
+        self.limiter.evict_stale()
+        self.assertEqual(self.limiter._lookup_paused_until, {})
 
 
 if __name__ == "__main__":

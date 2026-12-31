@@ -818,11 +818,13 @@ class TestAgentQuotaDbFunctions:
     — the DB layer under rate_limiter.py's per-agent sub-limit (B6) and the
     /admin/keys/{key_id}/agents/{agent_id}/quota endpoint."""
 
-    async def test_get_by_key_returns_none_when_no_pool(self, monkeypatch):
+    async def test_get_by_key_raises_unavailable_when_no_pool(self, monkeypatch):
+        from dunetrace_schemas.keys import KeyLookupUnavailable
         from ingest_svc.db.postgres import get_agent_quota_by_key
 
         monkeypatch.setattr("ingest_svc.db.postgres._pool", None)
-        assert await get_agent_quota_by_key("dt_live_x", "agent-a") is None
+        with pytest.raises(KeyLookupUnavailable):
+            await get_agent_quota_by_key("dt_live_x", "agent-a")
 
     async def test_get_by_key_returns_override(self, monkeypatch):
         pool, conn = _make_pool(fetchval_return=None)
@@ -841,13 +843,15 @@ class TestAgentQuotaDbFunctions:
 
         assert await get_agent_quota_by_key("dt_live_x", "agent-a") is None
 
-    async def test_get_by_key_query_failure_returns_none_not_raised(self, monkeypatch):
+    async def test_get_by_key_raises_unavailable_on_query_failure(self, monkeypatch):
         pool, conn = _make_pool(fetchval_return=None)
         conn.fetchrow = AsyncMock(side_effect=RuntimeError("db down"))
         monkeypatch.setattr("ingest_svc.db.postgres._pool", pool)
+        from dunetrace_schemas.keys import KeyLookupUnavailable
         from ingest_svc.db.postgres import get_agent_quota_by_key
 
-        assert await get_agent_quota_by_key("dt_live_x", "agent-a") is None
+        with pytest.raises(KeyLookupUnavailable):
+            await get_agent_quota_by_key("dt_live_x", "agent-a")
 
     async def test_get_by_id_returns_override(self, monkeypatch):
         pool, conn = _make_pool(fetchval_return=None)
