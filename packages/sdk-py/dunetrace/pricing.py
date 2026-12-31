@@ -75,7 +75,41 @@ PRICES: Dict[str, Tuple[float, float]] = {
     "gemini-1.5-pro": (1.25, 5.00),
     "gemini-1.5-flash": (0.075, 0.30),
     "gemini-2.0-flash": (0.10, 0.40),
-    "gemini-2.5-pro": (1.25, 10.00),
+    # Gemini 2.5 and the Gemini 3 family, verified against
+    # https://aistudio.google.com/docs/pricing and
+    # https://aistudio.google.com/docs/deprecations on 2026-12-24. Paid
+    # Standard tier, text input. gemini-3.1-pro-preview uses the rate for
+    # prompts up to 200k tokens; longer prompts cost $4.00/$18.00.
+    # gemini-3.8-flash and gemini-3.6-flash carry the rate that applies from
+    # 2027-01-01; both are discounted to $0.75/$3.75 through 2026-12-31.
+    "gemini-3.8-flash": (1.50, 7.50),
+    "gemini-3.6-flash": (1.50, 7.50),
+    "gemini-3.5-flash-lite": (0.30, 2.50),
+    "gemini-3.1-pro-preview": (2.00, 12.00),
+    "gemini-3.1-flash-lite": (0.25, 1.50),
+    "gemini-3-flash-preview": (0.50, 3.00),
+    "gemini-2.5-flash-lite": (0.10, 0.40),
+    # Gemini 4, standard text rates from https://aistudio.google.com/docs/pricing
+    # on 2026-12-27. Paid tier, text. Vertex AI lists the same rates from
+    # 2026-12-01 (gemini-4-carbon was $2.00/$10.00 on Vertex before that).
+    "gemini-4-carbon": (4.00, 20.00),
+    "gemini-4-neon": (3.00, 15.00),
+    "gemini-4-hydrogen": (1.50, 7.50),
+    # Retired ids the API still accepts and serves with a newer model. Since
+    # 2026-12-01, gemini-2.5-pro is served as gemini-3.8-flash and
+    # gemini-2.5-flash as gemini-3.5-flash-lite, each billed at the newer
+    # model's rate (deprecations page). gemini-3.7-flash is served as
+    # gemini-3.8-flash and gemini-3.5-flash as gemini-3.6-flash; the page
+    # does not state their rate, so they carry the newer model's rate too.
+    "gemini-2.5-pro": (1.50, 7.50),
+    "gemini-2.5-flash": (0.30, 2.50),
+    "gemini-3.7-flash": (1.50, 7.50),
+    # gemini-4-argon is served by gemini-4-carbon from 2026-12-15 (deprecations page).
+    "gemini-4-argon": (4.00, 20.00),
+    # Gemini API rate, where the model is served as gemini-3.6-flash. Vertex AI
+    # lists gemini-3.5-flash at $1.50/$9.00 (https://cloud.google.com/vertex-ai/
+    # generative-ai/pricing, read 2026-12-27); that rate is not used here.
+    "gemini-3.5-flash": (1.50, 7.50),
     # Mistral, verified against https://mistral.ai/pricing/api on 2026-08-08
     # (magistral and devstral on 2026-08-09). mistral.ai/pricing (the FAQ
     # page) still quotes the retired $2/$6 Large rate; the per-model cards
