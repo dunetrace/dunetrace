@@ -287,7 +287,7 @@ def _emit_span(run, span) -> None:
     if _has_any(attrs, _LLM_KEYS):
         _emit_llm(run, attrs, latency_ms, is_error)
     elif _has_any(attrs, _TOOL_KEYS):
-        _emit_tool(run, attrs, latency_ms, is_error, span.name)
+        _emit_tool(run, attrs, latency_ms, is_error, span.name, _span_error_text(span))
     elif _has_any(attrs, _RETRIEVAL_KEYS):
         _emit_retrieval(run, attrs, latency_ms, span.name)
 
@@ -330,7 +330,9 @@ def _emit_llm(run, attrs: dict, latency_ms: int, is_error: bool) -> None:
     )
 
 
-def _emit_tool(run, attrs: dict, latency_ms: int, is_error: bool, span_name: str) -> None:
+def _emit_tool(
+    run, attrs: dict, latency_ms: int, is_error: bool, span_name: str, error_text: str
+) -> None:
     tool_name = attrs.get("gen_ai.tool.name") or attrs.get("tool.name") or span_name or "tool"
     args = _attr_text(
         attrs,
@@ -340,7 +342,13 @@ def _emit_tool(run, attrs: dict, latency_ms: int, is_error: bool, span_name: str
         attrs, ("gen_ai.tool.call.result", "tool.result", "traceloop.entity.output")
     )
     run.tool_called(tool_name, args or None)
-    run.tool_responded(tool_name, success=not is_error, latency_ms=latency_ms, output=output)
+    run.tool_responded(
+        tool_name,
+        success=not is_error,
+        latency_ms=latency_ms,
+        error=error_text or None,
+        output=output,
+    )
 
 
 def _emit_retrieval(run, attrs: dict, latency_ms: int, span_name: str) -> None:
@@ -379,3 +387,8 @@ def _span_is_error(span) -> bool:
         return span.status.status_code == StatusCode.ERROR
     except Exception:
         return False
+
+
+def _span_error_text(span) -> str:
+    """The status description, which OTel only keeps on an ERROR status."""
+    return str(getattr(span.status, "description", None) or "")

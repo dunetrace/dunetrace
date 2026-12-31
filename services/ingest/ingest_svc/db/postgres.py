@@ -628,6 +628,8 @@ CONTENT_EVIDENCE_KEYS: tuple[str, ...] = (
     "output_snippet",  # PREMATURE_TERMINATION — LLM output excerpt
     "missing_entities",  # HANDOFF_CONTEXT_LOSS — entities lifted from parent context
     "tool_error",  # PREMATURE_TERMINATION, UNREAD_TOOL_ERROR — raw error text
+    "errors",  # RETRY_STORM — raw error text of each failed call
+    "failure_reason",  # RETRY_STORM — the error text those calls share
     # UNRESOLVED_AMBIGUITY. Every one of these is lifted verbatim out of a
     # tool result: the identifiers name real records, and the discriminator
     # tokens ARE that record's field values (a customer name, a plan, a

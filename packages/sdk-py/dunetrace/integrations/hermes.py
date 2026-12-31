@@ -53,7 +53,8 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, Optional, Set
 
 from dunetrace.models import AgentEvent, EventType, agent_version as calc_version
 from dunetrace.policies import ApprovalDenied, PolicyViolation
-from dunetrace.run_context import RunContext, tool_args_fields
+from dunetrace.redaction import put_capped
+from dunetrace.run_context import RunContext, _read_redaction_settings, tool_args_fields
 
 if TYPE_CHECKING:
     from dunetrace import Dunetrace
@@ -310,7 +311,8 @@ class DunetraceHermesPlugin:
             "latency_ms": duration_ms or None,
         }
         if not ok and error_message:
-            payload["error"] = error_message
+            # Same cap tool_responded applies, so the wire and the policy run agree.
+            put_capped(payload, "error", error_message, _read_redaction_settings(self._client)[0])
 
         self._safe_emit(EventType.TOOL_RESPONDED, ctx, payload=payload)
         self._check(

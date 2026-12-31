@@ -1823,6 +1823,13 @@ class TestContentEvidenceKeyCoverage:
             "`allowed` set if they only expose a length/flag."
         )
 
+    async def test_retry_storm_error_text_is_scrubbed(self):
+        """RETRY_STORM builds these from local variables, which the source walk
+        above can't recognise as content."""
+        from ingest_svc.db.postgres import CONTENT_EVIDENCE_KEYS
+
+        assert {"errors", "failure_reason"} <= set(CONTENT_EVIDENCE_KEYS)
+
     async def test_detector_metadata_keys_are_not_scrubbed(self):
         """The scrub must not eat keys the analytics read — losing these would
         silently break the failure-pattern and fix-verification queries."""
