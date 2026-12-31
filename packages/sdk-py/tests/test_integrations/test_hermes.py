@@ -235,6 +235,26 @@ class TestHermesEventSequence(unittest.TestCase):
         self.assertFalse(tr.payload["success"])
         self.assertEqual(tr.payload["error"], "timeout")
 
+    def test_tool_error_is_capped_like_the_policy_run(self):
+        plugin, emitted = _make_plugin()
+        plugin._client._max_field_chars = 7
+        plugin._pre_llm_call(turn_id="t")
+        run = plugin._turns["t"].policy_run
+        plugin._pre_tool_call(turn_id="t", tool_name="fetch", args={}, tool_call_id="c")
+        plugin._post_tool_call(
+            turn_id="t",
+            tool_name="fetch",
+            tool_call_id="c",
+            status="error",
+            error_message="timeout X",
+        )
+
+        tr = [e for e in emitted if e.event_type == EventType.TOOL_RESPONDED][0]
+        self.assertEqual(tr.payload["error"], "timeout")
+        self.assertIs(tr.payload["error_truncated"], True)
+        self.assertEqual(tr.payload["error_original_length"], 9)
+        self.assertEqual(run.state.tool_calls[0].error, tr.payload["error"])
+
     def test_interrupted_run_emits_run_errored(self):
         plugin, emitted = _make_plugin()
         tid = "s:t:int"
