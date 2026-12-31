@@ -398,6 +398,21 @@ def inject_model_downgrade(
     return _splice(events, extra)
 
 
+def inject_cost_over_budget(
+    events: List[Event], model: str = "gpt-4", completion_tokens: int = 2500
+) -> List[Event]:
+    """The same well-behaved run on an expensive model with long answers: every
+    step succeeds, the prompt stays flat and the final answer is there, but the
+    run costs about $0.75 against the $0.50 default. → COST_BUDGET_EXCEEDED."""
+    events = copy.deepcopy(events)
+    for e in events:
+        if e["event_type"] in ("llm.called", "llm.responded"):
+            e["payload"]["model"] = model
+        if e["event_type"] == "llm.responded":
+            e["payload"]["completion_tokens"] = completion_tokens
+    return events
+
+
 def inject_first_step_failure(events: List[Event]) -> List[Event]:
     """The run's very first tool call fails — a config or credentials problem,
     not agent behaviour. Spliced at the front. → FIRST_STEP_FAILURE."""
@@ -465,6 +480,7 @@ INJECTORS = {
     ),
     "context_growth": (inject_context_growth, "CONTEXT_BLOAT", "reduce_context"),
     "model_downgrade": (inject_model_downgrade, "MODEL_FALLBACK_DRIFT", "fix_model_downgrade"),
+    "cost_over_budget": (inject_cost_over_budget, "COST_BUDGET_EXCEEDED", None),
     "first_step_failure": (inject_first_step_failure, "FIRST_STEP_FAILURE", None),
     "goal_abandonment": (inject_goal_abandonment, "GOAL_ABANDONMENT", "add_final_answer"),
 }

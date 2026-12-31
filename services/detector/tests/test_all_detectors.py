@@ -13,8 +13,12 @@ Run:
 
 from __future__ import annotations
 
+import asyncio
+import os
+import tempfile
 import time
 import unittest
+from unittest.mock import AsyncMock, patch
 
 from dunetrace.detectors import (
     ToolLoopDetector,
@@ -43,10 +47,12 @@ from dunetrace.detectors import (
     RetrievedContentInjectionDetector,
     HandoffContextLossDetector,
     RunawayIterationDetector,
+    CostBudgetExceededDetector,
     MemoryPoisonedDetector,
     DelegationLoopDetector,
     UngroundedDestinationDetector,
     PROMPT_INJECTION_DETECTOR,
+    run_detectors,
 )
 from dunetrace.models import (
     RunState,
@@ -60,6 +66,10 @@ from dunetrace.models import (
     FailureType,
     Severity,
 )
+from dunetrace_schemas.detector_status import LIVE_DETECTORS
+
+import detector_svc.detectors as detectors_module
+from detector_svc.config_loader import load_detector_kwargs
 
 # ── State builders ─────────────────────────────────────────────────────────────
 
@@ -2737,6 +2747,181 @@ class TestRunawayIterationDetector(unittest.TestCase):
         self.assertGreater(ev["estimated_cost_usd"], 1.0)
         self.assertEqual(ev["cost_threshold_usd"], 1.0)
         self.assertIn("recent_messages_checked", ev)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 23. COST_BUDGET_EXCEEDED
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+class TestCostBudgetExceededDetector(unittest.TestCase):
+    def setUp(self):
+        self.d = CostBudgetExceededDetector()
+
+    def _call(self, prompt_tokens, completion_tokens, model="gpt-4o", step=1, **kwargs):
+        return LlmCall(
+            model=model,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            finish_reason="stop",
+            latency_ms=200,
+            step_index=step,
+            timestamp=float(step),
+            **kwargs,
+        )
+
+    def _state(self, *llm_calls, exit_reason=None):
+        state = base_state(current_step=len(llm_calls), exit_reason=exit_reason)
+        state.llm_calls = list(llm_calls)
+        return state
+
+    # ── Fires ────────────────────────────────────────────────────────────────
+
+    def test_fires_over_budget(self):
+        # gpt-4o: 100k in × $2.50/M + 50k out × $10/M = $0.75
+        sig = self.d.on_run_completion(self._state(self._call(100_000, 50_000)))
+        self.assertIsNotNone(sig)
+        self.assertEqual(sig.failure_type, FailureType.COST_BUDGET_EXCEEDED)
+        self.assertEqual(sig.severity, Severity.MEDIUM)
+        self.assertEqual(
+            sig.evidence,
+            {
+                "estimated_cost_usd": 0.75,
+                "max_cost_usd": 0.50,
+                "total_tokens": 150_000,
+                "model": "gpt-4o",
+            },
+        )
+
+    def test_fires_over_budget_when_the_run_finished_normally(self):
+        """The gap this detector fills: RUNAWAY_ITERATION stays quiet here,
+        even above its own $1.00 ceiling."""
+        state = self._state(self._call(100_000, 100_000), exit_reason="final_answer")
+        self.assertIsNotNone(self.d.on_run_completion(state))
+        self.assertIsNone(RunawayIterationDetector().on_run_completion(state))
+
+    def test_sums_the_cost_of_every_call(self):
+        calls = [self._call(100_000, 5_000, step=i) for i in (1, 2)]  # $0.30 each
+        self.assertIsNone(self.d.on_run_completion(self._state(calls[0])))
+        self.assertIsNotNone(self.d.on_run_completion(self._state(*calls)))
+
+    def test_unknown_model_is_priced_at_the_default_rate(self):
+        # Default: $1/M in, $4/M out. 200k in + 100k out = $0.60
+        sig = self.d.on_run_completion(self._state(self._call(200_000, 100_000, "acme-llm-9")))
+        self.assertIsNotNone(sig)
+        self.assertAlmostEqual(sig.evidence["estimated_cost_usd"], 0.60)
+        self.assertEqual(sig.evidence["model"], "acme-llm-9")
+        # 100k in + 90k out = $0.46
+        self.assertIsNone(
+            self.d.on_run_completion(self._state(self._call(100_000, 90_000, "acme-llm-9")))
+        )
+
+    def test_reports_the_model_that_cost_the_most(self):
+        """By total cost: not the most tokens, the last model, or the single
+        dearest call."""
+        state = self._state(
+            self._call(20_000, 40_000, "gpt-4o", step=1),  # $0.45
+            self._call(20_000, 40_000, "gpt-4o", step=2),  # $0.45
+            self._call(0, 10_000, "gpt-4", step=3),  # $0.60
+            self._call(500_000, 100_000, "gpt-4o-mini", step=4),  # $0.135
+        )
+        self.assertEqual(self.d.on_run_completion(state).evidence["model"], "gpt-4o")
+
+    # ── Does not fire ────────────────────────────────────────────────────────
+
+    def test_does_not_fire_under_budget(self):
+        # 100k in + 20k out = $0.45
+        self.assertIsNone(self.d.on_run_completion(self._state(self._call(100_000, 20_000))))
+
+    def test_does_not_fire_at_exactly_the_budget(self):
+        self.assertIsNone(self.d.on_run_completion(self._state(self._call(200_000, 0))))
+
+    def test_does_not_fire_when_many_calls_add_up_to_exactly_the_budget(self):
+        """Both sums come out just above 0.5 in floating point."""
+        for calls, prompt, completion in ((20, 10_000, 0), (50, 0, 1_000)):
+            with self.subTest(calls=calls):
+                call = self._call(prompt, completion)
+                self.assertIsNone(self.d.on_run_completion(self._state(*[call] * calls)))
+                over = self.d.on_run_completion(self._state(*[call] * calls, self._call(1, 0)))
+                # The evidence must still show that the run was over.
+                self.assertGreater(over.evidence["estimated_cost_usd"], 0.50)
+
+    def test_does_not_fire_without_llm_calls_or_token_counts(self):
+        self.assertIsNone(self.d.on_run_completion(self._state()))
+        self.assertIsNone(self.d.on_run_completion(self._state(self._call(None, None))))
+
+    # ── Edge cases ───────────────────────────────────────────────────────────
+
+    def test_reasoning_tokens_are_not_counted_twice(self):
+        """Providers include them in completion_tokens."""
+        state = self._state(self._call(100_000, 50_000, reasoning_tokens=40_000))
+        evidence = self.d.on_run_completion(state).evidence
+        self.assertEqual(evidence["total_tokens"], 150_000)
+        self.assertEqual(evidence["estimated_cost_usd"], 0.75)
+
+    def test_missing_model_name(self):
+        for model in ("", None):
+            with self.subTest(model=model):
+                sig = self.d.on_run_completion(self._state(self._call(0, 200_000, model)))
+                self.assertEqual(sig.evidence["model"], "unknown")
+
+    def test_zero_budget_fires_on_any_cost(self):
+        d = CostBudgetExceededDetector(MAX_COST_USD=0)
+        self.assertEqual(d.on_run_completion(self._state(self._call(100, 100))).confidence, 1.0)
+        self.assertIsNone(d.on_run_completion(self._state()))
+
+    def test_does_not_round_a_cost_up_over_the_budget(self):
+        state = self._state(self._call(100_000, 0), self._call(100_001, 0))  # $0.5000025
+        for limit, fires in ((0.5000026, False), (0.5000025, False), (0.5000024, True)):
+            with self.subTest(limit=limit):
+                sig = CostBudgetExceededDetector(MAX_COST_USD=limit).on_run_completion(state)
+                self.assertEqual(sig is not None, fires)
+
+    def test_rejects_a_budget_that_is_not_a_finite_number(self):
+        """`max_cost_usd: 1e-3` reaches the detector as a string. Raising here
+        makes the worker log it and use the default instead of failing per run."""
+        for bad in ("1e-3", None, True, -1, float("nan"), float("inf")):
+            with self.subTest(value=bad), self.assertRaises(ValueError):
+                CostBudgetExceededDetector(MAX_COST_USD=bad)
+
+    def test_may_fire_together_with_cost_spike_and_runaway_iteration(self):
+        state = self._state(self._call(100_000, 100_000))
+        self.assertIsNotNone(self.d.on_run_completion(state))
+        self.assertIsNotNone(CostSpikeDetector().on_run_completion(state))
+        self.assertIsNotNone(RunawayIterationDetector().on_run_completion(state))
+
+    def test_ships_in_shadow_mode(self):
+        self.assertNotIn("COST_BUDGET_EXCEEDED", LIVE_DETECTORS)
+
+    def test_per_agent_override(self):
+        """The issue's example: one agent gets a higher limit, the rest keep
+        the default."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "detectors.yml")
+            with open(path, "w") as f:
+                f.write(
+                    "default:\n"
+                    "  cost_budget_exceeded:\n"
+                    "    max_cost_usd: 0.50\n"
+                    "expensive-research-agent:\n"
+                    "  cost_budget_exceeded:\n"
+                    "    max_cost_usd: 2.00\n"
+                )
+            config = load_detector_kwargs(path)
+
+        state = self._state(self._call(100_000, 50_000))  # $0.75
+
+        def fires_for(agent):
+            detectors = asyncio.run(detectors_module.get_detectors(agent, "org-1"))
+            signals = run_detectors(state, detectors=detectors)
+            return FailureType.COST_BUDGET_EXCEEDED in {s.failure_type for s in signals}
+
+        with (
+            patch.object(detectors_module, "_CONFIG", config),
+            patch("detector_svc.packs.get_enabled_packs", AsyncMock(return_value=set())),
+        ):
+            self.assertFalse(fires_for("expensive-research-agent"))
+            self.assertTrue(fires_for("another-agent"))
 
 
 # ══════════════════════════════════════════════════════════════════════════════

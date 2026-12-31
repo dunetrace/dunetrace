@@ -367,6 +367,19 @@ default:
       threshold: 1
       window_runs: 1
 
+  cost_budget_exceeded:
+    max_cost_usd: 0.50   # fire if the run's estimated LLM cost is above this, however it ended
+    # Shadow by default (not in LIVE_DETECTORS) pending real-traffic validation.
+    # The estimate uses list prices (dunetrace/pricing.py). To give one agent a
+    # higher limit, override it in a section named after that agent:
+    #   expensive-research-agent:
+    #     cost_budget_exceeded:
+    #       max_cost_usd: 2.00
+    alert_policy:
+      mode: immediate   # a hard limit: every run above it matters
+      threshold: 1
+      window_runs: 1
+
   memory_poisoning:
     case_sensitive: false
     require_untrusted_source: false   # true = only fire on writes sourced from an

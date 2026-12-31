@@ -1,18 +1,18 @@
 # Detectors
 
-Dunetrace runs 38 structural detectors against every completed agent run. All of
+Dunetrace runs 39 structural detectors against every completed agent run. All of
 them are listed in the table below; the newest get a full write-up in
 [Additional detectors](#additional-detectors). All thresholds are configurable
 i.e. no code changes required.
 
 > **"Tier 1" means structural.** Tier 1 is this page — zero-LLM, always-on.
 > Tier 2 is the [semantic evaluation](semantic-evaluation.md) layer. Don't confuse
-> the tier with the SDK constant `TIER1_DETECTORS`, which holds the **34**
+> the tier with the SDK constant `TIER1_DETECTORS`, which holds the **35**
 > detectors the SDK can evaluate during runtime event collection. Of the other
 > four, three (`PROMPT_INJECTION_SIGNAL`, `HANDOFF_CONTEXT_LOSS`, `DELEGATION_LOOP`)
 > need raw input or a second run's data and are handled separately, and
 > `MEMORY_GROWTH_PATTERN` compares whole-run totals, so it is server-side only by
-> design. The detector worker runs all 38 regardless — see
+> design. The detector worker runs all 39 regardless — see
 > [architecture.md](architecture.md#detection-two-independent-paths).
 
 **This page is structural detectors only.** Structural detectors are
@@ -52,6 +52,7 @@ Semantic findings never trigger a policy — see
 | `FIRST_STEP_FAILURE` | Error or empty output at step ≤2 | MEDIUM |
 | `REASONING_STALL` | LLM:tool-call ratio exceeds 2× P75 baseline ¹ or static fallback (≥4×) — MEDIUM if run finished, HIGH if it stalled | MEDIUM/HIGH |
 | `COST_SPIKE` | Total token consumption exceeds 3× P75 baseline ¹ or static fallback (>50,000 tokens) | MEDIUM |
+| `COST_BUDGET_EXCEEDED` | Estimated LLM cost of one run is above a fixed limit (default $0.50), however the run ended | MEDIUM |
 | `SESSION_LATENCY` | Total wall-clock run duration exceeds 3× P75 baseline ¹ or static fallback (>5 min) | MEDIUM |
 | `OVERSIZED_TOOL_ARGUMENTS` | Tool call arguments exceed maximum character limit (default 10,000) | MEDIUM |
 | `UNGROUNDED_DESTINATION` | A tool call sends to an email/URL/domain that appears nowhere in the run's trusted inputs | HIGH/CRITICAL |
@@ -227,9 +228,9 @@ docker compose restart detector ingest
 
 Every signal is stored with a `shadow` flag. The alerts worker only delivers signals where `shadow = false`.
 
-Most built-in detectors are live (`shadow = false`). Eight are not:
+Most built-in detectors are live (`shadow = false`). Nine are not:
 `INSTRUMENTATION_DEGRADED`, `OVERSIZED_TOOL_ARGUMENTS`,
-`SCATTERSHOT_TOOL_USE`, `UNRESOLVED_AMBIGUITY`, `RAG_QUALITY_DEGRADATION`, `MALFORMED_TOOL_CALL`, `UNDECLARED_TOOL_CALL` and `MEMORY_GROWTH_PATTERN` remain shadowed by default
+`SCATTERSHOT_TOOL_USE`, `UNRESOLVED_AMBIGUITY`, `RAG_QUALITY_DEGRADATION`, `MALFORMED_TOOL_CALL`, `UNDECLARED_TOOL_CALL`, `MEMORY_GROWTH_PATTERN` and `COST_BUDGET_EXCEEDED` remain shadowed by default
 until their precision is checked against real traffic. A new built-in detector should be added to
 `_DETECTOR_CLASSES`, and only added to `LIVE_DETECTORS` in
 `packages/schemas-py/dunetrace_schemas/detector_status.py` once validated; leaving it out of
@@ -1027,7 +1028,61 @@ Same step count, same cost — but the agent's own words say it's done.
 
 - `STEP_COUNT_INFLATION` — same step-count signal, but relative to this agent's own historical baseline rather than a fixed ceiling.
 - `COST_SPIKE` — same cost signal, but token-count-relative to baseline rather than a fixed USD ceiling.
+- `COST_BUDGET_EXCEEDED` — a fixed USD limit too, but it also fires on a run that finished normally.
 - `GOAL_ABANDONMENT` — also about a run not reaching a proper conclusion, but via a different mechanism (tool use stopping, not a cost/step ceiling).
+
+---
+
+### COST_BUDGET_EXCEEDED
+
+**Signal**: `COST_BUDGET_EXCEEDED` · **Severity**: MEDIUM · **Shadow by default**
+
+#### What it catches
+
+A run whose estimated LLM cost is above a fixed dollar limit, however it ended. The case it exists for is a run that finishes normally, returns a good answer and costs far more than it should: no error is raised, and often no other detector has a reason to report it.
+
+#### Signal
+
+Fires when the run's estimated cost is `> max_cost_usd` (default $0.50). A run at exactly the limit does not fire.
+
+The cost is the same estimate the dashboard and the `cost_usd` policy trigger use: prompt and completion tokens × the list price of each call's model. A model missing from the price table is priced at the default rate ($1 per million input tokens, $4 per million output tokens). A run that reports no token counts has an estimated cost of 0 and never fires.
+
+Confidence starts at 0.5 just above the limit and grows with the overshoot, because the cost is an estimate.
+
+#### Evidence
+
+| Field | Description |
+|-------|-------------|
+| `estimated_cost_usd` | Estimated cost of all LLM calls in the run |
+| `max_cost_usd` | The limit that applied |
+| `total_tokens` | Prompt + completion tokens |
+| `model` | The model used, or the one that cost the most if the run used several |
+
+#### Configuration
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `max_cost_usd` | float | `0.50` | Fire if the run's estimated cost is above this |
+
+Give an agent that is meant to cost more its own limit:
+
+```yaml
+expensive-research-agent:
+  cost_budget_exceeded:
+    max_cost_usd: 2.00
+```
+
+#### When to tune
+
+- The estimate uses list prices. Prompt caching, batching and negotiated rates make the real bill lower, so raise the limit if you rely on them.
+- An unlisted model can be estimated too high (a self-hosted model) or too low (an expensive new one). The calibration report (`scripts/calibration/cost_budget_exceeded_calibration.md`) shows both.
+
+This detector reports a run after it has finished. To stop a run as it crosses the limit, use a [`cost_usd` policy](policies.md).
+
+#### Related detectors
+
+- `COST_SPIKE` — tokens against this agent's own baseline, so an agent that has always been expensive does not trigger it. Both can fire on the same run.
+- `RUNAWAY_ITERATION` — also has a cost ceiling (`cost_threshold_usd`, default $1.00), but does not fire once the run shows a completion signal. Both can fire on the same run.
 
 ---
 
@@ -1361,7 +1416,7 @@ The detector worker polls Postgres every 5 seconds for completed or stalled runs
 1. Fetches all events for that run from the `events` table
 2. Replays them into a `RunState` (tool calls, LLM calls, retrievals, durations)
 3. Fetches per-agent P75 baselines from run history in parallel (step count, tool latency, LLM latency, token growth, LLM:tool ratio, total tokens, session duration) and attaches them to the `RunState`
-4. Runs all 38 structural detectors against the `RunState`, plus any active custom detectors and any detectors from packs this org has enabled
+4. Runs all 39 structural detectors against the `RunState`, plus any active custom detectors and any detectors from packs this org has enabled
 5. Applies confidence boosting: co-occurrence multiplier + hard overrides
 6. Writes any triggered `FailureSignal` rows to `failure_signals`
 7. Marks the run as processed in `processed_runs`

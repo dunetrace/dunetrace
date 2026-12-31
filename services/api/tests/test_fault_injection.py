@@ -42,7 +42,7 @@ from api_svc.routers.replay import _VALID_MODS, _apply_modifications
 from api_svc.run_builder import build_run_state
 from dunetrace.detectors import DETECTOR_KEYS, run_detectors
 
-from fault_injection import INJECTORS, clean_run, inject_tool_loop
+from fault_injection import INJECTORS, clean_run, inject_cost_over_budget, inject_tool_loop
 
 # Every built-in that is a function of one RunState -- what the worker runs on
 # a run, minus the three that need more than a synthetic stream can offer:
@@ -94,6 +94,13 @@ class TestInjectorsFireTheirFault(unittest.TestCase):
         for name, (inject, expected, _) in INJECTORS.items():
             with self.subTest(injector=name):
                 self.assertIn(expected, fired(inject(clean_run())))
+
+    def test_cost_over_budget_is_the_only_thing_wrong_with_its_run(self):
+        """The gap the detector fills: a run that finishes normally, so no
+        other detector has a reason to report it."""
+        events = inject_cost_over_budget(clean_run())
+        self.assertEqual(build_run_state(events).exit_reason, "final_answer")
+        self.assertEqual(fired(events), {"COST_BUDGET_EXCEEDED"})
 
     def test_each_injector_is_deterministic(self):
         for name, (inject, _, _) in INJECTORS.items():

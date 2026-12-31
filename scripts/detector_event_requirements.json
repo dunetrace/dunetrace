@@ -343,6 +343,13 @@
       ],
       "why": "`step_exceeded = state.current_step > self.STEP_THRESHOLD` or a cost threshold; steps come from llm/tool events"
     },
+    "COST_BUDGET_EXCEEDED": {
+      "requires": [
+        "llm.tokens"
+      ],
+      "enriches": [],
+      "why": "`cost = compute_run_cost(state.llm_calls); if cost <= self.MAX_COST_USD: return None`; cost is priced from token counts, so without them it is 0"
+    },
     "MODEL_FALLBACK_DRIFT": {
       "requires": [
         "llm"
