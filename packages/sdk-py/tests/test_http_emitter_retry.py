@@ -31,6 +31,7 @@ from dunetrace.emitters import (
     NoopBatchingEmitter,
     ShipOutcome,
     as_ship_outcome,
+    _Attempt,
     _parse_retry_after,
 )
 from dunetrace.models import AgentEvent, EventType
@@ -568,6 +569,152 @@ class TestRetryQueue(unittest.TestCase):
         with patch("urllib.request.urlopen", side_effect=_http_error(503)):
             emitter.ship(_batch("r1", "r2"))
         self.assertEqual(emitter.pending_events, 0)
+
+
+# ── Rate limit (429) ────────────────────────────────────────────────────────────
+
+
+class _RateLimitedServer:
+    """Accepts `limit` requests per sliding 60s window, like ingest_svc."""
+
+    def __init__(self, clock: _Clock, limit: int) -> None:
+        self._clock = clock
+        self._limit = limit
+        self._accepted_at: list = []
+        self.batches: list = []
+
+    def __call__(self, batch: list) -> _Attempt:
+        now = self._clock()
+        self._accepted_at = [t for t in self._accepted_at if t >= now - 60.0]
+        if len(self._accepted_at) >= self._limit:
+            wait = int(60.0 - (now - self._accepted_at[0])) + 1
+            return _Attempt(ok=False, retryable=True, status=429, retry_after=wait)
+        self._accepted_at.append(now)
+        self.batches.append([event.run_id for event in batch])
+        return _Attempt(ok=True, status=202)
+
+
+class TestRateLimit(unittest.TestCase):
+    def _rate_limited_emitter(self, clock: _Clock, wait: str = "40") -> HttpBatchingEmitter:
+        """An emitter whose first batch, r0, was just refused with a 429."""
+        emitter = _emitter(clock)
+        with patch("urllib.request.urlopen", side_effect=_http_error(429, {"Retry-After": wait})):
+            emitter.ship(_batch("r0"))
+        return emitter
+
+    def test_busy_agent_loses_nothing(self):
+        """10 events a second against 120 requests a minute, for 4.5 minutes."""
+        clock = _Clock()
+        server = _RateLimitedServer(clock, limit=120)
+        emitter = _emitter(clock)
+        sent = []
+        with patch.object(emitter, "_post", side_effect=server):
+            for i in range(1350):
+                batch = [f"r{i}-a", f"r{i}-b"]
+                sent += batch
+                emitter.ship(_batch(*batch))
+                clock.advance(0.2)
+            clock.advance(61.0)
+            emitter.retry_pending()
+        self.assertEqual([run for batch in server.batches for run in batch], sent)
+
+    def test_sends_nothing_until_retry_after_has_passed(self):
+        clock = _Clock()
+        emitter = self._rate_limited_emitter(clock, wait="40")
+        with patch("urllib.request.urlopen", return_value=_ok_response()) as mock_urlopen:
+            clock.advance(39.0)
+            self.assertIs(emitter.ship(_batch("r1")), ShipOutcome.RETRYABLE)
+            emitter.retry_pending()
+            mock_urlopen.assert_not_called()
+            clock.advance(1.0)
+            emitter.retry_pending()
+        self.assertEqual(mock_urlopen.call_count, 1)
+        self.assertEqual(_run_ids_in(mock_urlopen, 0), ["r0", "r1"])
+
+    def test_wait_is_bounded(self):
+        clock = _Clock()
+        emitter = self._rate_limited_emitter(clock, wait="86400")
+        clock.advance(120.0)
+        with patch("urllib.request.urlopen", return_value=_ok_response()):
+            self.assertEqual(emitter.retry_pending(), 1)
+
+    def test_a_shorter_wait_does_not_cut_a_longer_one(self):
+        clock = _Clock()
+        emitter = _emitter(clock)
+
+        def _post(batch):
+            if batch[0].run_id == "r1":
+                emitter.ship(_batch("r2"))  # refused by another thread meanwhile
+                return _Attempt(ok=False, retryable=True, status=429, retry_after=5.0)
+            return _Attempt(ok=False, retryable=True, status=429, retry_after=100.0)
+
+        with patch.object(emitter, "_post", side_effect=_post) as mock_post:
+            emitter.ship(_batch("r1"))
+            clock.advance(99.0)
+            emitter.ship(_batch("r3"))
+        self.assertEqual(mock_post.call_count, 2)
+
+    def test_combined_requests_hold_at_most_500_events(self):
+        clock = _Clock(start=-1000.0)  # a monotonic clock can start anywhere
+        emitter = self._rate_limited_emitter(clock)
+        for _ in range(6):
+            emitter.ship(_batch(*["r"] * 100))
+        clock.advance(40.0)
+        with patch("urllib.request.urlopen", return_value=_ok_response()) as mock_urlopen:
+            emitter.retry_pending()
+        sizes = [len(_run_ids_in(mock_urlopen, i)) for i in range(mock_urlopen.call_count)]
+        self.assertEqual(sizes, [401, 200])
+
+    def test_waiting_does_not_use_up_retries(self):
+        clock = _Clock()
+        emitter = self._rate_limited_emitter(clock)
+        with patch("urllib.request.urlopen", side_effect=_http_error(429, {"Retry-After": "40"})):
+            for _ in range(20):
+                clock.advance(40.0)
+                emitter.retry_pending()
+        self.assertEqual(emitter.pending_events, 1)
+
+    def test_refused_combined_request_is_sent_again_in_parts(self):
+        """One event the server rejects must not cost the events that waited with it."""
+        clock = _Clock()
+        emitter = self._rate_limited_emitter(clock)
+        for run in ("bad", "r1", "r2"):
+            emitter.ship(_batch(run))
+        delivered = []
+
+        def _urlopen(req, timeout=None):
+            runs = [e["run_id"] for e in json.loads(req.data)["events"]]
+            if "bad" in runs:
+                raise _http_error(422)
+            delivered.extend(runs)
+            return _ok_response()
+
+        with patch("urllib.request.urlopen", side_effect=_urlopen):
+            for _ in range(5):
+                clock.advance(60.0)
+                emitter.retry_pending()
+        self.assertEqual(delivered, ["r0", "r1", "r2"])
+        self.assertEqual(emitter.pending_events, 0)
+
+    def test_refused_combined_request_logs_one_failure(self):
+        clock = _Clock()
+        emitter = self._rate_limited_emitter(clock)
+        emitter.ship(_batch("r1", "r2"))
+        clock.advance(61.0)
+        with patch("urllib.request.urlopen", side_effect=_http_error(429, {"Retry-After": "40"})):
+            with self.assertLogs("dunetrace", level="WARNING") as logs:
+                emitter.retry_pending()
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("Failed to ship 3 events", logs.output[0])
+        self.assertIn("1 failed attempt(s)", logs.output[0])
+        self.assertIn("3 events queued", logs.output[0])
+
+    def test_without_retry_a_429_does_not_pause(self):
+        emitter = _emitter(max_retries=0)
+        with patch("urllib.request.urlopen", side_effect=_http_error(429, {"Retry-After": "40"})):
+            emitter.ship(_batch("r0"))
+        with patch("urllib.request.urlopen", return_value=_ok_response()):
+            self.assertIs(emitter.ship(_batch("r1")), ShipOutcome.DELIVERED)
 
 
 # ── disable_retry() — wrapper composition ───────────────────────────────────────
