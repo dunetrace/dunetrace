@@ -100,6 +100,7 @@ LangGraph `invoke` / CrewAI `kickoff`, and the Vercel AI SDK wrappers already ge
 [CrewAI](docs/integrate-crewai-agent.md) ·
 [Pydantic AI](docs/integrate-pydantic-ai.md) ·
 [OpenAI Agents SDK](docs/integrate-openai-agents.md) ·
+[Google ADK](docs/integrate-google-adk.md) ·
 [AutoGen](docs/integrate-autogen-agent.md) ·
 [LlamaIndex](docs/integrate-llamaindex.md) ·
 [Haystack](docs/integrate-haystack-agent.md) ·

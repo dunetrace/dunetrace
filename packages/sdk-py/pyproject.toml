@@ -29,6 +29,9 @@ dependencies = []
 langchain = ["langchain>=1.0", "langgraph>=0.2"]
 haystack = ["haystack-ai>=2.0"]
 openai-agents = ["openai-agents>=0.1,<1.0"]
+# Tested against 2.17.1: 2.x reports cancelled model and tool calls to the
+# error callbacks, which the plugin relies on to clean up.
+google-adk = ["google-adk>=2.17,<3"]
 # v2 only. v2.0 moved every module under mistralai.client and dropped the
 # top-level __init__.py, so the v1 import paths the patcher targets don't exist.
 mistral = ["mistralai>=2.0"]

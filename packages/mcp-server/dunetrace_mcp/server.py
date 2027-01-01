@@ -2521,6 +2521,7 @@ _GUIDE_DOCS: dict[str, str] = {
     "autogen": "integrate-autogen-agent.md",
     "llamaindex": "integrate-llamaindex.md",
     "openai-agents": "integrate-openai-agents.md",
+    "google-adk": "integrate-google-adk.md",
     "vercel-ai": "integrate-vercel-ai.md",
     "pydantic-ai": "integrate-pydantic-ai.md",
     "smolagents": "integrate-smolagents.md",
@@ -2544,6 +2545,10 @@ _ALIASES: dict[str, str] = {
     "openai_agents": "openai-agents",
     "agents-sdk": "openai-agents",
     "swarm": "openai-agents",
+    "google-adk": "google-adk",
+    "google_adk": "google-adk",
+    "adk": "google-adk",
+    "agent-development-kit": "google-adk",
     "vercel": "vercel-ai",
     "vercel-ai": "vercel-ai",
     "ai-sdk": "vercel-ai",
@@ -2615,10 +2620,12 @@ def get_instrumentation_guide(framework: str) -> str:
             - "voice"       — Voice agents (STT / TTS / VAD / turn-taking hooks)
             - "otel"        — OpenTelemetry: zero-code OTLP receiver plus the SDK's
                               in-process export and receiver bridge (dunetrace[otel])
+            - "google-adk"  — Google Agent Development Kit agents (ADK plugin)
 
     Aliases accepted: langgraph, lc, custom-python, ts, javascript, js, node,
     tool-calls, tracking, haystack-ai, hs, voice-agent, stt, tts, speech,
-    otlp, opentelemetry, langdock, dify, no-code.
+    otlp, opentelemetry, langdock, dify, no-code, adk, google_adk,
+    agent-development-kit.
     """
     key = _ALIASES.get(framework.lower().strip())
     if key is None:

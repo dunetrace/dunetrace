@@ -77,6 +77,7 @@ states whether it needs a run context, and ends with a verification step.
 | AutoGen | [integrate-autogen-agent.md](integrate-autogen-agent.md) |
 | Haystack | [integrate-haystack-agent.md](integrate-haystack-agent.md) |
 | OpenAI Agents SDK | [integrate-openai-agents.md](integrate-openai-agents.md) |
+| Google ADK | [integrate-google-adk.md](integrate-google-adk.md) |
 | LlamaIndex | [integrate-llamaindex.md](integrate-llamaindex.md) |
 | Pydantic AI | [integrate-pydantic-ai.md](integrate-pydantic-ai.md) |
 | smolagents | [integrate-smolagents.md](integrate-smolagents.md) |

@@ -36,7 +36,7 @@ test-api:
 test-sdk-py:
 	cd packages/sdk-py && python -m pytest tests/ -q
 
-# Real crewai / openai-agents, which `make test` stubs. Skips what isn't installed.
+# Real crewai / openai-agents / google-adk, which `make test` stubs. Skips what isn't installed.
 test-frameworks:
 	cd packages/sdk-py && python -m pytest framework_tests/ -v
 
