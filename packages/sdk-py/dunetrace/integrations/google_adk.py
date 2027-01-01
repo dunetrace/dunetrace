@@ -67,6 +67,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import copy
 import json
 import logging
 import time
@@ -366,6 +367,17 @@ class DunetracePlugin(BasePlugin):
             inv = self._runs.pop(invocation_id, None)
         if inv is None:
             return
+        # The invocation is already out of _runs, so nothing else would close
+        # it: do that even when reporting its end fails.
+        try:
+            self._report_end(invocation_context, inv, error)
+        finally:
+            self._close(inv)
+        self._client.flush()
+
+    def _report_end(
+        self, invocation_context: Any, inv: _Invocation, error: Optional[BaseException]
+    ) -> None:
         run = inv.run
         # A tool call still open at the end (the caller stopped reading, say)
         # must not vanish: send the tool.called it is owed.
@@ -394,7 +406,7 @@ class DunetracePlugin(BasePlugin):
             event_type = EventType.RUN_ERRORED
             payload = {
                 "error_type": type(error).__name__,
-                "error": str(error),
+                "error": _safe_str(error),
                 "step_index": run.step,
             }
         stamp = getattr(self._client, "_terminal_payload", None)
@@ -402,8 +414,6 @@ class DunetracePlugin(BasePlugin):
             payload = stamp(run.run_id, payload)
         self._emit_lifecycle(run, event_type, payload, step=run.step)
         self._last_run_id = run.run_id
-        self._close(inv)
-        self._client.flush()
 
     def _emit_lifecycle(
         self, run: _ObservedRun, event_type: EventType, payload: dict, step: int
@@ -544,7 +554,7 @@ class DunetracePlugin(BasePlugin):
         overlaps = _name_is_open(inv, name)
         call = _ToolCall(
             name=name,
-            args=dict(tool_args or {}),
+            args=_snapshot(tool_args),
             started=time.monotonic(),
             context=tool_context,
             reported=not overlaps,
@@ -686,7 +696,27 @@ def _ms_since(started: float) -> int:
 
 
 def _error_text(error: BaseException) -> str:
-    return f"{type(error).__name__}: {error}"
+    return f"{type(error).__name__}: {_safe_str(error)}"
+
+
+def _safe_str(error: BaseException) -> str:
+    """``str(error)``, or a placeholder when the exception cannot format itself."""
+    try:
+        return str(error)
+    except Exception:
+        return f"<unprintable {type(error).__name__}>"
+
+
+def _snapshot(args: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The arguments as they are now. ADK hands the same objects to the tool,
+    which may change them before a queued call's tool.called is sent."""
+    copied: Dict[str, Any] = {}
+    for key, value in (args or {}).items():
+        try:
+            copied[key] = copy.deepcopy(value)
+        except Exception:
+            copied[key] = value
+    return copied
 
 
 def _content_text(content: Any) -> str:
@@ -730,11 +760,15 @@ def _usage(llm_response: Any) -> "tuple[int, int, int]":
         value = getattr(usage, name, None)
         return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
-    return (
-        _count("prompt_token_count"),
-        _count("candidates_token_count"),
-        _count("thoughts_token_count"),
-    )
+    prompt = _count("prompt_token_count") + _count("tool_use_prompt_token_count")
+    completion = _count("candidates_token_count")
+    thoughts = _count("thoughts_token_count")
+    # Cost is estimated from completion tokens alone, so they must include the
+    # thinking. Native Gemini and ADK's Claude models report it outside the
+    # candidates; LiteLlm and Apigee report it inside. The total tells which.
+    if _count("total_token_count") >= prompt + completion + thoughts:
+        completion += thoughts
+    return prompt, completion, thoughts
 
 
 def _dump(result: Any) -> str:

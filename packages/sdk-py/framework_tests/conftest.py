@@ -26,9 +26,12 @@ def require(module: str) -> None:
     must be there."""
     try:
         spec = importlib.util.find_spec(module)
-    except ModuleNotFoundError:
+    except ModuleNotFoundError as exc:
         # A dotted name imports its parent first: "google.adk" with no
-        # "google" package installed is absent, not an error.
+        # "google" package installed is absent. A parent that fails on some
+        # other import is broken, and that error is the one to report.
+        if not exc.name or not f"{module}.".startswith(f"{exc.name}."):
+            raise
         spec = None
     if spec is not None:
         return

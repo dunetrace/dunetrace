@@ -2620,10 +2620,12 @@ def get_instrumentation_guide(framework: str) -> str:
             - "voice"       — Voice agents (STT / TTS / VAD / turn-taking hooks)
             - "otel"        — OpenTelemetry: zero-code OTLP receiver plus the SDK's
                               in-process export and receiver bridge (dunetrace[otel])
+            - "google-adk"  — Google Agent Development Kit agents (ADK plugin)
 
     Aliases accepted: langgraph, lc, custom-python, ts, javascript, js, node,
     tool-calls, tracking, haystack-ai, hs, voice-agent, stt, tts, speech,
-    otlp, opentelemetry, langdock, dify, no-code.
+    otlp, opentelemetry, langdock, dify, no-code, adk, google_adk,
+    agent-development-kit.
     """
     key = _ALIASES.get(framework.lower().strip())
     if key is None:

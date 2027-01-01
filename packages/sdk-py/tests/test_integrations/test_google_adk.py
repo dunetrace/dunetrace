@@ -418,6 +418,42 @@ class TestModelCalls(_Base):
         self.assertEqual(inv.model_calls, {})
 
 
+class TestTokenCounts(_Base):
+    def _recorded(self, **usage):
+        response = _response()
+        response.usage_metadata = SimpleNamespace(**usage)
+        return adk_mod._usage(response)
+
+    def test_thinking_outside_the_candidates_is_added_to_completion(self):
+        # Native Gemini: the total counts the thoughts on top of the candidates.
+        got = self._recorded(
+            prompt_token_count=100,
+            candidates_token_count=10,
+            thoughts_token_count=90,
+            total_token_count=200,
+        )
+        self.assertEqual(got, (100, 100, 90))
+
+    def test_thinking_inside_the_candidates_is_not_added_again(self):
+        # LiteLlm: completion_tokens already includes the reasoning.
+        got = self._recorded(
+            prompt_token_count=100,
+            candidates_token_count=100,
+            thoughts_token_count=90,
+            total_token_count=200,
+        )
+        self.assertEqual(got, (100, 100, 90))
+
+    def test_tool_use_prompt_tokens_are_input(self):
+        got = self._recorded(
+            prompt_token_count=100,
+            tool_use_prompt_token_count=20,
+            candidates_token_count=10,
+            total_token_count=130,
+        )
+        self.assertEqual(got, (120, 10, 0))
+
+
 class TestFrameworkFlag(_Base):
     """_in_framework_call is what stops auto.py recording the same model call."""
 
@@ -736,6 +772,21 @@ class TestToolCalls(_Base):
 
         _run(scenario())
 
+    def test_queued_call_keeps_the_arguments_it_started_with(self):
+        args = {"q": ["original"]}
+
+        async def scenario():
+            await self._start()
+            await self._call("t1", "a")
+            await self.plugin.before_tool_callback(
+                tool=_tool(), tool_args=args, tool_context=_tool_ctx("t2")
+            )
+            args["q"].append("mutated")  # the tool changes its input while queued
+            await self._done("t1", "a")
+
+        _run(scenario())
+        self.assertEqual(self.of(EventType.TOOL_CALLED)[1].payload["args"], '{"q": ["original"]}')
+
     def test_a_hung_waiting_call_still_gets_its_tool_called(self):
         async def scenario():
             await self._start()
@@ -854,6 +905,36 @@ class TestObserveOnly(_Base):
 
 
 class TestNeverRaises(_Base):
+    def test_unprintable_run_error_still_ends_and_closes_the_run(self):
+        class Unprintable(Exception):
+            def __str__(self):
+                raise ValueError("no text")
+
+        async def scenario():
+            await self.plugin.before_run_callback(invocation_context=_inv())
+            await self.plugin.on_run_error_callback(invocation_context=_inv(), error=Unprintable())
+            self.assertIsNone(self.current_run())
+
+        _run(scenario())
+        errored = self.of(EventType.RUN_ERRORED)
+        self.assertEqual(errored[0].payload["error"], "<unprintable Unprintable>")
+
+    def test_failed_terminal_emit_still_closes_the_run(self):
+        real = self.dt._emit
+
+        def broken(_event):
+            raise RuntimeError("emitter down")
+
+        async def scenario():
+            await self.plugin.before_run_callback(invocation_context=_inv())
+            self.dt._emit = broken
+            with self.assertLogs("dunetrace.google_adk", level="WARNING"):
+                await self.plugin.after_run_callback(invocation_context=_inv())
+            self.dt._emit = real
+            self.assertIsNone(self.current_run())
+
+        _run(scenario())
+
     def test_emit_failures_are_swallowed(self):
         """Each callback is run with the emitter down for that call alone. Its
         invocation (and any model or tool call it needs) is set up first with
