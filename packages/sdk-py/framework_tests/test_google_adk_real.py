@@ -313,7 +313,11 @@ def test_cancellation_hung_tool_and_the_next_run_in_the_same_task():
             pass
         flag_after_cancel = _in_framework_call.get()
         first = list(h.run_ids())
-        # A fresh invocation in the same task, after the cancelled one.
+        # First one in a new task, which inherits the cancelled run from this
+        # context; then one in the same task.
+        agent.model.script = [_text("new task answer")]
+        agent.model.turn = 0
+        await asyncio.create_task(h.run(agent, runner=runner))
         agent.model.script = [_text("second answer")]
         agent.model.turn = 0
         await h.run(agent, runner=runner)
@@ -335,10 +339,11 @@ def test_cancellation_hung_tool_and_the_next_run_in_the_same_task():
         '{"q": "c"}': '{"answer": "C"}',
     }
     second = [r for r in h.run_ids() if r != first_id]
-    assert len(second) == 1
-    second_started = [e for e in h.of("run.started") if e.run_id == second[0]][0]
-    assert second_started.parent_run_id is None
-    assert h.kinds(second[0])[-1] == "run.completed"
+    assert len(second) == 2
+    for run_id in second:
+        started = [e for e in h.of("run.started") if e.run_id == run_id][0]
+        assert started.parent_run_id is None
+        assert h.kinds(run_id)[-1] == "run.completed"
     assert leftover is None or leftover._closed
 
 

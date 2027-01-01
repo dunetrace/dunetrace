@@ -114,6 +114,18 @@ class _ObservedRun(RunContext):
     """
 
     _adk_task: Optional["asyncio.Task[Any]"] = None
+    _adk_tool_calls: Optional[Dict[Any, "_ToolCall"]] = None  # its invocation's open ones
+
+    def _can_parent_adk_run(self) -> bool:
+        """Whether an ADK invocation starting now can be a child of this one.
+
+        A nested invocation is started by a running tool (AgentTool), in a task
+        of its own. An abandoned run (cancelled, or its generator closed
+        elsewhere) has neither: it is in this task, or a task that merely
+        inherited it finds no tool call open, since ADK reports cancelled
+        calls to the error callbacks.
+        """
+        return self._adk_task is not _current_task() and bool(self._adk_tool_calls)
 
     def _check_policies(self, event_type: Optional[EventType] = None) -> None:
         return None
@@ -313,14 +325,12 @@ class DunetracePlugin(BasePlugin):
         if manager is not None:
             manager.close_current("explicit_run_opened")
 
-        # Nest under the run already open here, unless it is an earlier ADK run
-        # of this same task: that one was abandoned (cancelled, or its
-        # generator closed elsewhere), and a nested invocation always starts in
-        # a task of its own (ADK runs each tool call in a new task).
+        # Nest under the run already open here, unless it is an abandoned ADK
+        # run (see _ObservedRun._can_parent_adk_run).
         existing = _current_run.get(None)
         parent: Optional[RunContext] = None
         if existing is not None and not getattr(existing, "_closed", False):
-            if not isinstance(existing, _ObservedRun) or existing._adk_task is not _current_task():
+            if not isinstance(existing, _ObservedRun) or existing._can_parent_adk_run():
                 parent = existing
 
         max_chars = _read_redaction_settings(self._client)[0]
@@ -357,8 +367,10 @@ class DunetracePlugin(BasePlugin):
             payload["injection_signal"] = injection
         self._emit_lifecycle(run, EventType.RUN_STARTED, payload, step=0)
 
+        inv = _Invocation(run=run, restore=parent)
+        run._adk_tool_calls = inv.tool_calls
         with self._lock:
-            self._runs[invocation_id] = _Invocation(run=run, restore=parent)
+            self._runs[invocation_id] = inv
         _current_run.set(run)
 
     def _finish_run(self, invocation_context: Any, error: Optional[BaseException]) -> None:
@@ -520,10 +532,9 @@ class DunetracePlugin(BasePlugin):
         if inv is None or call is None or partial:
             return
         text, finish_reason, error = _response_summary(llm_response)
-        prompt, completion, reasoning = _usage(llm_response)
+        prompt, completion = _usage(llm_response)
         inv.run.llm_responded(
             completion_tokens=completion,
-            reasoning_tokens=reasoning,
             prompt_tokens=prompt,
             latency_ms=_ms_since(call.started),
             finish_reason=finish_reason,
@@ -752,8 +763,12 @@ def _response_summary(llm_response: Any) -> "tuple[str, Optional[str], Optional[
     return text, finish_reason, error
 
 
-def _usage(llm_response: Any) -> "tuple[int, int, int]":
-    """``(prompt, completion, reasoning)`` tokens; 0 when not reported."""
+def _usage(llm_response: Any) -> "tuple[int, int]":
+    """``(prompt, completion)`` tokens; 0 when not reported.
+
+    Thinking tokens are counted once, in ``completion``, and not sent again as
+    ``reasoning_tokens``: COST_SPIKE and the run token totals add the two.
+    """
     usage = getattr(llm_response, "usage_metadata", None)
 
     def _count(name: str) -> int:
@@ -768,7 +783,7 @@ def _usage(llm_response: Any) -> "tuple[int, int, int]":
     # candidates; LiteLlm and Apigee report it inside. The total tells which.
     if _count("total_token_count") >= prompt + completion + thoughts:
         completion += thoughts
-    return prompt, completion, thoughts
+    return prompt, completion
 
 
 def _dump(result: Any) -> str:

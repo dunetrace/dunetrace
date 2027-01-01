@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import dunetrace.integrations.google_adk as adk_mod
 from dunetrace import Dunetrace
 from dunetrace.context import _current_run, _in_framework_call
+from dunetrace.detectors import CostSpikeDetector
 from dunetrace.integrations.google_adk import DunetracePlugin
 from dunetrace.models import EventType
 from dunetrace.run_builder import build_run_state
@@ -192,6 +193,9 @@ class TestRunLifecycle(_Base):
             p = self.plugin
             await p.before_run_callback(invocation_context=_inv("parent"))
             parent = self.current_run()
+            await p.before_tool_callback(
+                tool=_tool("agent"), tool_args={}, tool_context=_tool_ctx("t1", "parent")
+            )
 
             async def tool_task():
                 await p.before_run_callback(invocation_context=_inv("child"))
@@ -207,6 +211,21 @@ class TestRunLifecycle(_Base):
         parent, child = _run(scenario())
         child_started = [e for e in self.of(EventType.RUN_STARTED) if e.run_id == child.run_id][0]
         self.assertEqual(child_started.parent_run_id, parent.run_id)
+
+    def test_abandoned_run_inherited_by_a_new_task_is_not_a_parent(self):
+        async def scenario():
+            p = self.plugin
+            # Cancelled from outside: no terminal callback, and no call left open.
+            await p.before_run_callback(invocation_context=_inv("cancelled"))
+
+            async def later():
+                await p.before_run_callback(invocation_context=_inv("next"))
+                await p.after_run_callback(invocation_context=_inv("next"))
+
+            await asyncio.create_task(later())
+
+        _run(scenario())
+        self.assertIsNone(self.of(EventType.RUN_STARTED)[1].parent_run_id)
 
     def test_nests_under_an_open_dt_run(self):
         async def scenario():
@@ -432,7 +451,7 @@ class TestTokenCounts(_Base):
             thoughts_token_count=90,
             total_token_count=200,
         )
-        self.assertEqual(got, (100, 100, 90))
+        self.assertEqual(got, (100, 100))
 
     def test_thinking_inside_the_candidates_is_not_added_again(self):
         # LiteLlm: completion_tokens already includes the reasoning.
@@ -442,7 +461,7 @@ class TestTokenCounts(_Base):
             thoughts_token_count=90,
             total_token_count=200,
         )
-        self.assertEqual(got, (100, 100, 90))
+        self.assertEqual(got, (100, 100))
 
     def test_tool_use_prompt_tokens_are_input(self):
         got = self._recorded(
@@ -451,7 +470,29 @@ class TestTokenCounts(_Base):
             candidates_token_count=10,
             total_token_count=130,
         )
-        self.assertEqual(got, (120, 10, 0))
+        self.assertEqual(got, (120, 10))
+
+    def test_cost_spike_counts_thinking_once(self):
+        response = _response()
+        response.usage_metadata = SimpleNamespace(
+            prompt_token_count=1_000,
+            candidates_token_count=9_000,
+            thoughts_token_count=30_000,
+            total_token_count=40_000,
+        )
+
+        async def scenario():
+            ctx = _model_ctx()
+            await self.plugin.before_run_callback(invocation_context=_inv())
+            await self.plugin.before_model_callback(callback_context=ctx, llm_request=_request())
+            await self.plugin.after_model_callback(callback_context=ctx, llm_response=response)
+            await self.plugin.after_run_callback(invocation_context=_inv())
+
+        _run(scenario())
+        state = self.rebuilt(self.plugin.last_run_id)
+        self.assertEqual(state.llm_calls[0].completion_tokens, 39_000)
+        # 40,000 tokens is under the 50,000 static threshold; 70,000 would not be.
+        self.assertIsNone(CostSpikeDetector().on_run_completion(state))
 
 
 class TestFrameworkFlag(_Base):

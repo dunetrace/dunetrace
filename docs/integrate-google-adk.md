@@ -77,8 +77,9 @@ meaning one `run_async` call, becomes one Dunetrace run:
 
 The run's input is the user message of the invocation. Token counts come from
 the response's `usage_metadata`: input includes tool-use prompt tokens, and
-output includes thinking tokens, so cost estimates cover both. A response that
-carries function calls reports `finish_reason: tool_calls`; otherwise the
+output includes thinking tokens, so cost estimates cover both. Thinking is not
+also reported as `reasoning_tokens`, so token totals count it once. A response
+that carries function calls reports `finish_reason: tool_calls`; otherwise the
 provider's own value is kept (Gemini's `STOP`, `MAX_TOKENS`, ...).
 
 A nested invocation, such as an `AgentTool` that shares the parent's plugins,
